@@ -821,7 +821,7 @@ class CameraEngine(
         }
         val notes = mutableListOf(
             "Stack integrated ${stack.integrated} frames. " +
-                "${worker.alignmentSkips} frames were left out because the stars did not agree. " +
+                "${worker.alignmentSkips} frames were left out because no consistent star shift was found (stars must be visible; a room or daylight scene has none to match). " +
                 "$overflows frames missed a full queue and were not added.",
         )
         if (worker.workerErrors > 0) {

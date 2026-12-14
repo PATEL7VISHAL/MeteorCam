@@ -274,7 +274,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             }
             val captureStatus = when {
                 capturing && settings.stackingEnabled ->
-                    "Stacked ${capture.stackedFrames} · queue ${capture.stackQueued} · ${formatDuration(capture.elapsedMs)}"
+                    "${capture.captured} shot · ${capture.stackedFrames} stacked · ${capture.stackSkipped} skip"
                 capturing -> "Saving · ${formatDuration(capture.elapsedMs)}"
                 saving -> "Processing"
                 granted && capture.phase != EnginePhase.PREVIEW -> "Opening the view"
