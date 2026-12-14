@@ -27,8 +27,13 @@ internal class TimelapseEncoder(
         if (failed) return
         try {
             val encoder = codec ?: start(bitmap.width, bitmap.height) ?: return
-            drain(encoder, end = false)
-            val index = encoder.dequeueInputBuffer(10_000)
+            var index = -1
+            // The codec can be briefly busy. Drain and retry before giving up on the whole video.
+            for (attempt in 0 until 100) {
+                drain(encoder, end = false)
+                index = encoder.dequeueInputBuffer(20_000)
+                if (index >= 0) break
+            }
             if (index < 0) {
                 failed = true
                 return

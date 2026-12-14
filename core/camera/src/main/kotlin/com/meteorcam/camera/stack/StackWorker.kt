@@ -151,6 +151,7 @@ internal fun binnedFrameBitmap(
     orientationDegrees: Int,
     blackLevel: Float = 0f,
     dark: FloatArray? = null,
+    levelScale: Float = 1f,
 ): Bitmap? {
     if (width < 2 || height < 2 || samples.size < width * height) return null
     val pattern = colorFilter ?: "RGGB"
@@ -165,7 +166,7 @@ internal fun binnedFrameBitmap(
         bayerChannel(1, 1, pattern),
     )
     val master = if (dark != null && dark.size >= width * height) dark else null
-    val grade = timelapseSampleGrade(samples, blackLevel, previewWidth, previewHeight, sample, phase, master)
+    val grade = timelapseSampleGrade(samples, blackLevel, previewWidth, previewHeight, sample, phase, master, levelScale)
     val tone = toneTable(grade)
     val pixels = IntArray(previewWidth * previewHeight)
     var index = 0
@@ -186,17 +187,17 @@ internal fun binnedFrameBitmap(
                 val b1 = if (master != null) master[i0 + 1] else blackLevel
                 val b2 = if (master != null) master[i1] else blackLevel
                 val b3 = if (master != null) master[i1 + 1] else blackLevel
-                val s0 = ((samples[i0].toInt() and 0xFFFF) - b0).coerceAtLeast(0f)
-                val s1 = ((samples[i0 + 1].toInt() and 0xFFFF) - b1).coerceAtLeast(0f)
-                val s2 = ((samples[i1].toInt() and 0xFFFF) - b2).coerceAtLeast(0f)
-                val s3 = ((samples[i1 + 1].toInt() and 0xFFFF) - b3).coerceAtLeast(0f)
+                val s0 = ((samples[i0].toInt() and 0xFFFF) - b0).coerceAtLeast(0f) * levelScale
+                val s1 = ((samples[i0 + 1].toInt() and 0xFFFF) - b1).coerceAtLeast(0f) * levelScale
+                val s2 = ((samples[i1].toInt() and 0xFFFF) - b2).coerceAtLeast(0f) * levelScale
+                val s3 = ((samples[i1 + 1].toInt() and 0xFFFF) - b3).coerceAtLeast(0f) * levelScale
                 green = if (s1 > s2 * 3f && s1 > s2 + 48f) s2 else if (s2 > s1 * 3f && s2 > s1 + 48f) s1 else (s1 + s2) * 0.5f
                 val rawRed = if (blueFirst) s3 else s0
                 val rawBlue = if (blueFirst) s0 else s3
                 red = if (rawRed > green * 3f && rawRed > green + 48f) green else rawRed
                 blue = if (rawBlue > green * 3f && rawBlue > green + 48f) green else rawBlue
             } else {
-                binnedLinear(samples, row, nextRow, x, blackLevel, sample, phase, master)
+                binnedLinear(samples, row, nextRow, x, blackLevel, sample, phase, master, levelScale)
                 red = sample[0]
                 green = sample[1]
                 blue = sample[2]
@@ -246,6 +247,7 @@ private fun timelapseSampleGrade(
     sample: FloatArray,
     phase: IntArray,
     dark: FloatArray?,
+    levelScale: Float,
 ): SkyGrade {
     val cap = 2048
     val red = FloatArray(cap)
@@ -260,7 +262,7 @@ private fun timelapseSampleGrade(
         val nextRow = (y + 1) * stride
         var ox = 0
         while (ox < previewWidth && count < cap) {
-            binnedLinear(samples, row, nextRow, ox * 2, blackLevel, sample, phase, dark)
+            binnedLinear(samples, row, nextRow, ox * 2, blackLevel, sample, phase, dark, levelScale)
             red[count] = sample[0]
             green[count] = sample[1]
             blue[count] = sample[2]
@@ -287,10 +289,10 @@ private fun toneTable(grade: SkyGrade): FloatArray {
 }
 
 /** Raw sample minus the master dark when one matches, otherwise minus the sensor black level. */
-private fun darkSubtracted(samples: ShortArray, index: Int, blackLevel: Float, dark: FloatArray?): Float {
+private fun darkSubtracted(samples: ShortArray, index: Int, blackLevel: Float, dark: FloatArray?, levelScale: Float): Float {
     val raw = samples[index].toInt() and 0xFFFF
     val bias = if (dark != null) dark[index] else blackLevel
-    return (raw - bias).coerceAtLeast(0f)
+    return (raw - bias).coerceAtLeast(0f) * levelScale
 }
 
 /** Red, green, blue after black subtraction. A hot green sample in the quad is dropped. */
@@ -303,15 +305,16 @@ private fun binnedLinear(
     out: FloatArray,
     phase: IntArray,
     dark: FloatArray?,
+    levelScale: Float,
 ) {
     var red = 0f
     var blue = 0f
     var green0 = -1f
     var green1 = -1f
-    val s0 = darkSubtracted(samples, row + x, blackLevel, dark)
-    val s1 = darkSubtracted(samples, row + x + 1, blackLevel, dark)
-    val s2 = darkSubtracted(samples, nextRow + x, blackLevel, dark)
-    val s3 = darkSubtracted(samples, nextRow + x + 1, blackLevel, dark)
+    val s0 = darkSubtracted(samples, row + x, blackLevel, dark, levelScale)
+    val s1 = darkSubtracted(samples, row + x + 1, blackLevel, dark, levelScale)
+    val s2 = darkSubtracted(samples, nextRow + x, blackLevel, dark, levelScale)
+    val s3 = darkSubtracted(samples, nextRow + x + 1, blackLevel, dark, levelScale)
     when (phase[0]) {
         0 -> red = s0
         2 -> blue = s0
@@ -378,10 +381,13 @@ internal fun writeStackPreview(
     height: Int,
     colorFilter: String?,
     orientationDegrees: Int,
+    levelScale: Float = 1f,
 ) {
     if (width < 2 || height < 2 || mean.size < width * height) return
     val pattern = colorFilter ?: "RGGB"
-    val grade = previewSky(mean, width, height, pattern)
+    // Thresholds below are tuned for 10-bit data. Wider sensors are brought to that range first.
+    val source = if (levelScale == 1f) mean else FloatArray(width * height) { mean[it] * levelScale }
+    val grade = previewSky(source, width, height, pattern)
     val turn = ((orientationDegrees % 360) + 360) % 360
     val quarter = turn == 90 || turn == 270
     val outWidth = if (quarter) height else width
@@ -411,7 +417,7 @@ internal fun writeStackPreview(
                         y = outY
                     }
                 }
-                rowPixels[outX] = previewColor(mean, width, height, pattern, x, y, grade)
+                rowPixels[outX] = previewColor(source, width, height, pattern, x, y, grade)
             }
             smoothPreviewChroma(rowPixels)
             bitmap.setPixels(rowPixels, 0, outWidth, 0, outY, outWidth, 1)
@@ -542,3 +548,7 @@ private fun smoothPreviewChroma(pixels: IntArray) {
         pixels[x] = (0xFF shl 24) or (rv shl 16) or (gv shl 8) or bv
     }
 }
+
+/** Maps a sensor's white level onto the 10-bit range (Pixel 6a: 1023) that the grading thresholds were tuned for. */
+fun levelScaleFor(whiteLevel: Int?): Float =
+    if (whiteLevel == null || whiteLevel <= 1023) 1f else 1023f / whiteLevel

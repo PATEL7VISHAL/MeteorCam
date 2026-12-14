@@ -20,8 +20,8 @@ import java.time.LocalDate
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-fun sessionDirectoryName(date: LocalDate, existingNames: Set<String>): String {
-    val prefix = "Session_%04d_%02d_%02d_".format(date.year, date.monthValue, date.dayOfMonth)
+fun sessionDirectoryName(date: LocalDate, existingNames: Set<String>, label: String = "Session"): String {
+    val prefix = "${label}_%04d_%02d_%02d_".format(date.year, date.monthValue, date.dayOfMonth)
     val used = existingNames.mapNotNull { name ->
         if (!name.startsWith(prefix)) return@mapNotNull null
         name.removePrefix(prefix).toIntOrNull()

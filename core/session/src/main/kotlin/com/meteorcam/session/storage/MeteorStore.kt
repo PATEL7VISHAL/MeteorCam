@@ -165,7 +165,7 @@ class MeteorStore(val root: Path) {
         return null
     }
 
-    fun allocateSession(now: Instant, zone: ZoneId): Path {
+    fun allocateSession(now: Instant, zone: ZoneId, label: String = "Session"): Path {
         prepare()
         val date = LocalDate.ofInstant(now, zone)
         val existing = if (Files.isDirectory(sessionsDir)) {
@@ -173,7 +173,7 @@ class MeteorStore(val root: Path) {
         } else {
             emptySet()
         }
-        val name = sessionDirectoryName(date, existing)
+        val name = sessionDirectoryName(date, existing, label)
         val dir = sessionsDir.resolve(name)
         Files.createDirectories(dir.resolve(SessionLayout.RAW_DIR))
         Files.createDirectories(dir.resolve(SessionLayout.METADATA_DIR))

@@ -27,6 +27,7 @@ import com.meteorcam.camera.inspect.afModeFromName
 import com.meteorcam.camera.inspect.awbModeFromName
 import com.meteorcam.camera.stack.StackWorker
 import com.meteorcam.camera.stack.TimelapseEncoder
+import com.meteorcam.camera.stack.levelScaleFor
 import com.meteorcam.camera.stack.binnedFrameBitmap
 import com.meteorcam.camera.stack.copyRawSamples
 import com.meteorcam.camera.stack.writeStackPreview
@@ -242,6 +243,7 @@ class CameraEngine(
                 integrateAsDark = true,
                 keepAllRaw = false,
                 saveJpeg = false,
+                timelapseEnabled = false,
             )
         }
         stopRequested = false
@@ -259,7 +261,11 @@ class CameraEngine(
             closeSession()
             closeReaders()
             startedMs = System.currentTimeMillis()
-            sessionDir = store.allocateSession(Instant.ofEpochMilli(startedMs), zone)
+            sessionDir = store.allocateSession(
+                Instant.ofEpochMilli(startedMs),
+                zone,
+                if (plan.integrateAsDark) "DarkMaster" else "Session",
+            )
             val dir = sessionDir
             val outputs = openCaptureSession(opened, camera, plan, raw)
             val streamRaw = !jpegIsFrame &&
@@ -330,6 +336,7 @@ class CameraEngine(
                         frameOrientation,
                         blackLevel = com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
                         dark = darkSamples,
+                        levelScale = levelScaleFor(camera.whiteLevel),
                     )
                     if (bitmap != null) {
                         try {
@@ -849,6 +856,7 @@ class CameraEngine(
                             deviceRotation = deviceRotation(context),
                             facingBack = camera.lensFacing != "FRONT",
                         ),
+                        levelScale = levelScaleFor(camera.whiteLevel),
                     )
                 } catch (error: Throwable) {
                     notes += "Stack preview was not written: ${error.message}"
@@ -897,6 +905,9 @@ class CameraEngine(
         val frameLimit = plan.frameCount
         val pump = RepeatingRawPump(handler)
         val holdNs = max(plan.exposureTimeNs ?: 0L, 500_000_000L) * 4 + 1_000_000_000L
+        // A hung HAL never delivers a frame or a failure. Give up instead of waiting forever.
+        val stallNs = max(plan.exposureTimeNs ?: 0L, 1_000_000_000L) * 6 + 30_000_000_000L
+        var lastArrivalNs = System.nanoTime()
         fun take(record: FrameRecord) {
             frames += record
             bytes += record.fileSizeBytes
@@ -1073,9 +1084,17 @@ class CameraEngine(
                     val arrival = pump.poll(200)
                     if (arrival == null) {
                         pump.expire(holdNs)
+                        if (System.nanoTime() - lastArrivalNs > stallNs) {
+                            reason = StopReasons.CAMERA_ERROR
+                            current = current.copy(
+                                notes = current.notes + "The camera stopped delivering frames. Capture was ended and the frames so far were kept.",
+                            )
+                            break
+                        }
                         continue
                     }
                     accept(arrival)
+                    lastArrivalNs = System.nanoTime()
                     if (deviceLost) {
                         reason = StopReasons.CAMERA_ERROR
                         break
@@ -1530,7 +1549,7 @@ class CameraEngine(
                 Log.w(TAG, "JPEG session configuration failed for ${surfaces.size} outputs", error)
             }
         }
-        rawReader = ImageReader.newInstance(raw.width, raw.height, ImageFormat.RAW_SENSOR, 3).also {
+        rawReader = ImageReader.newInstance(raw.width, raw.height, ImageFormat.RAW_SENSOR, 5).also {
             it.setOnImageAvailableListener(rawListener, handler)
         }
         rawSurface = rawReader!!.surface
