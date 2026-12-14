@@ -1,5 +1,6 @@
 package com.meteorcam.session.model
 
+import com.meteorcam.session.stack.cropRectFor
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -211,6 +212,8 @@ data class DarkRecord(
     val height: Int,
     val frameCount: Int,
     val createdAtEpochMs: Long,
+    /** Button text of the lens this dark was made with, for the library list. */
+    val lensLabel: String = "",
 )
 
 @Serializable
@@ -309,7 +312,26 @@ data class CameraCapability(
     val sensitivityRequestKeyPresent: Boolean = false,
     val focusRequestKeyPresent: Boolean = false,
     val mandatoryRawCombinations: List<String> = emptyList(),
+    /** Physical camera behind a logical camera. Null means the default (main) lens of [openCameraId]. */
+    val physicalId: String? = null,
+    /** Button text for this lens, such as "0.6", "1", or "2". */
+    val lensLabel: String = "",
+    /** Field of view relative to the main lens. */
+    val lensZoom: Float = 1f,
+    /** 1 uses the full RAW. 2 stacks only the centered half-size crop of the main lens. */
+    val cropFactor: Int = 1,
+    /** Entry whose full-frame darks can be cropped for this lens. */
+    val cropBaseKey: String? = null,
 )
+
+/** Lens entries are keyed "<camera id>", "<camera id>#<physical id>", or "<camera id>#x2". */
+fun openCameraId(key: String): String = key.substringBefore('#')
+
+fun CameraCapability.outputSize(): Pair<Int, Int>? {
+    val raw = selectedRaw ?: return null
+    val crop = cropRectFor(raw.width, raw.height, cropFactor) ?: return raw.width to raw.height
+    return crop.width to crop.height
+}
 
 @Serializable
 data class DeviceCapabilityReport(

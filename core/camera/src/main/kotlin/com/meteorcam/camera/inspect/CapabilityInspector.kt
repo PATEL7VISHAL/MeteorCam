@@ -46,8 +46,9 @@ class CapabilityInspector(
                     )
                 }
             }
+            val withLenses = cameras + lensEntries(cameras, notes)
             identity.copy(
-                cameras = cameras,
+                cameras = withLenses,
                 defaultCameraId = selectDefaultCamera(cameras),
                 inspectionNotes = notes,
             )
@@ -56,6 +57,96 @@ class CapabilityInspector(
         } catch (access: android.hardware.camera2.CameraAccessException) {
             identity.copy(error = "Camera access failed: ${access.message ?: access.reason}")
         }
+    }
+
+    /** Extra selectable lenses: other physical cameras of a logical camera, and a 2x center crop. */
+    private fun lensEntries(cameras: List<CameraCapability>, notes: MutableList<String>): List<CameraCapability> {
+        val out = mutableListOf<CameraCapability>()
+        for (base in cameras) {
+            if (base.error != null || !base.rawSensorSupported || base.lensFacing != "BACK") continue
+            val mainEq = equivalentFocalMm(base.focalLengthsMm.firstOrNull(), base.physicalSizeWidthMm, base.physicalSizeHeightMm)
+            val lenses = mutableListOf<CameraCapability>()
+            if (base.logicalMultiCamera && Build.VERSION.SDK_INT >= 28 && mainEq != null) {
+                for (physId in base.physicalCameraIds) {
+                    val lens = try {
+                        physicalLens(base, physId, mainEq)
+                    } catch (error: Exception) {
+                        notes += "Physical camera $physId of ${base.cameraId} was not offered: ${error.message ?: error.javaClass.simpleName}"
+                        null
+                    } ?: continue
+                    lenses += lens
+                }
+            }
+            out += lenses.filter { it.lensZoom < 0.9f }.sortedBy { it.lensZoom }
+            out += lenses.filter { it.lensZoom > 1.1f }.sortedBy { it.lensZoom }
+            val raw = base.selectedRaw
+            if (raw != null && raw.width >= 2000 && raw.height >= 1500) {
+                out += base.copy(
+                    cameraId = "${base.cameraId}#x2",
+                    lensLabel = "2",
+                    lensZoom = 2f,
+                    cropFactor = 2,
+                    cropBaseKey = base.cameraId,
+                )
+            }
+        }
+        return out
+    }
+
+    private fun physicalLens(base: CameraCapability, physId: String, mainEq: Double): CameraCapability? {
+        val chars = cameraManager.getCameraCharacteristics(physId)
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toSet().orEmpty()
+        if (CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps) return null
+        val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        val eq = equivalentFocalMm(focal, sensor?.width, sensor?.height) ?: return null
+        val ratio = (eq / mainEq).toFloat()
+        if (ratio in 0.9f..1.1f) return null
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val rawSizes = streamSizes(map, ImageFormat.RAW_SENSOR)
+        val selectedRaw = chooseLargest(rawSizes) ?: return null
+        val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val pixel = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val exposure = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val iso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val label = if (ratio < 1f) "%.1f".format(java.util.Locale.US, ratio) else "%.0f".format(java.util.Locale.US, ratio)
+        return base.copy(
+            cameraId = "${base.cameraId}#$physId",
+            physicalId = physId,
+            lensLabel = label,
+            lensZoom = ratio,
+            cropFactor = 1,
+            cropBaseKey = null,
+            sensorOrientationDegrees = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: base.sensorOrientationDegrees,
+            pixelArrayWidth = pixel?.width,
+            pixelArrayHeight = pixel?.height,
+            activeArrayWidth = active?.width() ?: base.activeArrayWidth,
+            activeArrayHeight = active?.height() ?: base.activeArrayHeight,
+            physicalSizeWidthMm = sensor?.width,
+            physicalSizeHeightMm = sensor?.height,
+            colorFilterArrangement = colorFilterName(chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)),
+            whiteLevel = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL),
+            blackLevelPattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.toString(),
+            exposureTimeMinNs = exposure?.lower ?: base.exposureTimeMinNs,
+            exposureTimeMaxNs = exposure?.upper ?: base.exposureTimeMaxNs,
+            isoMin = iso?.lower ?: base.isoMin,
+            isoMax = iso?.upper ?: base.isoMax,
+            maxAnalogIso = chars.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: base.maxAnalogIso,
+            focalLengthsMm = listOfNotNull(focal),
+            apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.toList().orEmpty(),
+            minimumFocusDistanceDiopters = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE),
+            hyperfocalDistanceDiopters = chars.get(CameraCharacteristics.LENS_INFO_HYPERFOCAL_DISTANCE),
+            rawSizes = rawSizes,
+            selectedRaw = selectedRaw,
+            rawYuvCombination = CombinationProbe(CombinationStatus.NOT_PROBED, "Physical lens."),
+            rawJpegCombination = CombinationProbe(CombinationStatus.NOT_PROBED, "Physical lens."),
+            rawPreviewCombination = CombinationProbe(CombinationStatus.NOT_PROBED, "Physical lens."),
+        )
+    }
+
+    private fun equivalentFocalMm(focal: Float?, width: Float?, height: Float?): Double? {
+        if (focal == null || width == null || height == null || width <= 0f || height <= 0f) return null
+        return focal * 43.27 / Math.hypot(width.toDouble(), height.toDouble())
     }
 
     private fun identity(nowEpochMs: Long) = DeviceCapabilityReport(

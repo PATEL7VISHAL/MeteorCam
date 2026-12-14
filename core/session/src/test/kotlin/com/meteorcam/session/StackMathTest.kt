@@ -145,6 +145,27 @@ class StackMathTest {
     }
 
     @Test
+    fun cropRectIsCenteredAndEvenAligned() {
+        val rect = com.meteorcam.session.stack.cropRectFor(4032, 3024, 2)!!
+        assertEquals(com.meteorcam.session.stack.CropRect(1008, 756, 2016, 1512), rect)
+        val odd = com.meteorcam.session.stack.cropRectFor(101, 75, 2)!!
+        assertTrue(odd.x % 2 == 0 && odd.y % 2 == 0 && odd.width % 2 == 0 && odd.height % 2 == 0)
+        assertNull(com.meteorcam.session.stack.cropRectFor(100, 100, 1))
+    }
+
+    @Test
+    fun zoomLensFallsBackToCroppedFullFrameDark() {
+        val full = DarkRecord("full", "0", 1_000_000_000L, 800, 32, 32, 10, 0)
+        val exact = DarkRecord("zoom", "0#x2", 1_000_000_000L, 800, 16, 16, 10, 0)
+        val fallback = com.meteorcam.session.stack.resolveDark(listOf(full), "0#x2", 2, "0", 32, 32, 1_000_000_000L, 800)!!
+        assertEquals(full, fallback.record)
+        assertEquals(com.meteorcam.session.stack.CropRect(8, 8, 16, 16), fallback.crop)
+        val preferred = com.meteorcam.session.stack.resolveDark(listOf(full, exact), "0#x2", 2, "0", 32, 32, 1_000_000_000L, 800)!!
+        assertEquals(exact, preferred.record)
+        assertNull(com.meteorcam.session.stack.resolveDark(listOf(full), "0#3", 1, null, 32, 32, 1_000_000_000L, 800))
+    }
+
+    @Test
     fun darkFromAnotherExposureIsNotSelected() {
         val master = DarkRecord("d", "0", 1_000_000_000L, 800, 16, 16, 10, 0)
         assertEquals(master, selectDark(listOf(master), "0", 999_962_000L, 799, 16, 16))

@@ -118,7 +118,8 @@ internal class StackWorker(
     }
 }
 
-internal fun copyRawSamples(image: Image): ShortArray {
+internal fun copyRawSamples(image: Image, crop: com.meteorcam.session.stack.CropRect? = null): ShortArray {
+    if (crop != null) return copyCroppedRawSamples(image, crop)
     val width = image.width
     val height = image.height
     val plane = image.planes[0]
@@ -137,6 +138,21 @@ internal fun copyRawSamples(image: Image): ShortArray {
     for (y in 0 until height) {
         for (x in 0 until width) {
             samples[y * width + x] = buffer.getShort(y * rowStride + x * pixelStride)
+        }
+    }
+    return samples
+}
+
+private fun copyCroppedRawSamples(image: Image, crop: com.meteorcam.session.stack.CropRect): ShortArray {
+    val plane = image.planes[0]
+    val buffer = plane.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+    val samples = ShortArray(crop.width * crop.height)
+    val pixelStride = plane.pixelStride
+    val rowStride = plane.rowStride
+    for (y in 0 until crop.height) {
+        val rowBase = (crop.y + y) * rowStride + crop.x * pixelStride
+        for (x in 0 until crop.width) {
+            samples[y * crop.width + x] = buffer.getShort(rowBase + x * pixelStride)
         }
     }
     return samples

@@ -320,6 +320,49 @@ fun selectDark(
     )
 }
 
+data class CropRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+/** Centered crop for a digital zoom. Sizes and offsets stay even so the Bayer pattern keeps its phase. */
+fun cropRectFor(width: Int, height: Int, factor: Int): CropRect? {
+    if (factor <= 1) return null
+    val cw = (width / factor) and 1.inv()
+    val ch = (height / factor) and 1.inv()
+    if (cw < 2 || ch < 2) return null
+    return CropRect(((width - cw) / 2) and 1.inv(), ((height - ch) / 2) and 1.inv(), cw, ch)
+}
+
+fun cropFloats(source: FloatArray, width: Int, rect: CropRect): FloatArray {
+    val out = FloatArray(rect.width * rect.height)
+    for (row in 0 until rect.height) {
+        System.arraycopy(source, (rect.y + row) * width + rect.x, out, row * rect.width, rect.width)
+    }
+    return out
+}
+
+data class DarkChoice(val record: DarkRecord, val crop: CropRect?)
+
+/**
+ * Finds the master dark for a lens. The exact lens, output size, ISO, and exposure win.
+ * A digital-zoom lens falls back to a full-frame dark of its base lens, cropped to the same center.
+ */
+fun resolveDark(
+    masters: List<DarkRecord>,
+    cameraKey: String,
+    cropFactor: Int,
+    cropBaseKey: String?,
+    rawWidth: Int,
+    rawHeight: Int,
+    exposureNs: Long,
+    iso: Int,
+): DarkChoice? {
+    val crop = cropRectFor(rawWidth, rawHeight, cropFactor)
+    val outWidth = crop?.width ?: rawWidth
+    val outHeight = crop?.height ?: rawHeight
+    selectDark(masters, cameraKey, exposureNs, iso, outWidth, outHeight)?.let { return DarkChoice(it, null) }
+    if (crop == null || cropBaseKey == null) return null
+    return selectDark(masters, cropBaseKey, exposureNs, iso, rawWidth, rawHeight)?.let { DarkChoice(it, crop) }
+}
+
 /** 0 red, 1 green, 2 blue. Unknown patterns use the rear RGGB quad. */
 fun bayerChannel(x: Int, y: Int, pattern: String): Int {
     val index = (y and 1) * 2 + (x and 1)

@@ -60,7 +60,10 @@ import com.meteorcam.session.model.StopReasons
 import com.meteorcam.session.model.StorageSummary
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
-import com.meteorcam.session.stack.selectDark
+import com.meteorcam.session.stack.cropFloats
+import com.meteorcam.session.stack.cropRectFor
+import com.meteorcam.session.stack.resolveDark
+import com.meteorcam.session.model.openCameraId
 import com.meteorcam.session.storage.MeteorStore
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
@@ -153,6 +156,11 @@ class CameraEngine(
     private var session: CameraCaptureSession? = null
     private var sessionGeneration = -1
     private var characteristics: CameraCharacteristics? = null
+    private var lensKey: String? = null
+    private var lensPhysicalId: String? = null
+    private var lensCharacteristics: CameraCharacteristics? = null
+    private var lensZoom = 1f
+    private var activeCrop: com.meteorcam.session.stack.CropRect? = null
     private var rawReader: ImageReader? = null
     private var jpegReader: ImageReader? = null
     private var rawSurface: Surface? = null
@@ -192,7 +200,7 @@ class CameraEngine(
         val active = session ?: return
         val surface = boundPreview ?: return
         val opened = device ?: return
-        if (openId != camera.cameraId || deviceLost) return
+        if (lensKey != camera.cameraId || openId != openCameraId(camera.cameraId) || deviceLost) return
         try {
             val request = buildPreviewRequest(opened, camera, settings, surface)
             active.setRepeatingRequest(request, previewMeterCallback, handler)
@@ -205,7 +213,8 @@ class CameraEngine(
         val preview = camera.selectedPreview
             ?: return "No preview size is advertised for camera ${camera.cameraId}."
         return try {
-            val opened = ensureCamera(camera.cameraId)
+            val opened = ensureCamera(openCameraId(camera.cameraId))
+            selectLens(camera)
             closeSession()
             closeReaders()
             val surface = currentPreviewSurface(preview.width, preview.height)
@@ -255,7 +264,8 @@ class CameraEngine(
         var encoder: TimelapseEncoder? = null
         var keepDevice = false
         try {
-            val opened = ensureCamera(plan.cameraId)
+            val opened = ensureCamera(openCameraId(plan.cameraId))
+            selectLens(camera)
             val chars = characteristics ?: return CaptureRunResult.NotStarted("Camera characteristics were not available.")
             val raw = camera.selectedRaw ?: return CaptureRunResult.NotStarted("No RAW size is selected.")
             closeSession()
@@ -277,23 +287,32 @@ class CameraEngine(
             val jpegReady = jpegSurface != null
             val useStack = plan.integrateAsDark || plan.stackingEnabled ||
                 (!plan.timelapseEnabled && !(plan.saveJpeg && jpegReady))
+            activeCrop = cropRectFor(raw.width, raw.height, camera.cropFactor)
+            val outWidth = activeCrop?.width ?: raw.width
+            val outHeight = activeCrop?.height ?: raw.height
             val darkMatch = if (plan.integrateAsDark || !plan.stackingEnabled) {
                 null
             } else {
-                selectDark(
+                resolveDark(
                     store.listDarks(),
                     plan.cameraId,
-                    plan.exposureTimeNs ?: 0L,
-                    plan.iso ?: 0,
+                    camera.cropFactor,
+                    camera.cropBaseKey,
                     raw.width,
                     raw.height,
+                    plan.exposureTimeNs ?: 0L,
+                    plan.iso ?: 0,
                 )
             }
+            val darkRecord = darkMatch?.record
             val darkSamples = darkMatch?.let { match ->
-                store.readFloatFile(
-                    store.darksDir.resolve(match.id).resolve("master.f32"),
-                    raw.width * raw.height,
+                val matchCrop = match.crop
+                val full = if (matchCrop != null) raw.width * raw.height else outWidth * outHeight
+                val data = store.readFloatFile(
+                    store.darksDir.resolve(match.record.id).resolve("master.f32"),
+                    full,
                 )
+                if (data != null && matchCrop != null) cropFloats(data, raw.width, matchCrop) else data
             }
             val calibrationNote = when {
                 plan.integrateAsDark ->
@@ -302,12 +321,13 @@ class CameraEngine(
                     "Timelapse only. Each frame is saved into the video and is not stacked or dark-subtracted."
                 !plan.stackingEnabled ->
                     "Astro stacking is off. One JPEG is saved and a dark is not used."
-                darkMatch == null ->
-                    "No master dark matches this camera, size, ISO, and exposure. The stack is not dark-subtracted."
+                darkRecord == null ->
+                    "No master dark matches this lens, size, ISO, and exposure. The stack is not dark-subtracted."
                 darkSamples == null ->
-                    "Master dark ${darkMatch.id} matched, but the file could not be read. The stack is not dark-subtracted."
+                    "Master dark ${darkRecord.id} matched, but the file could not be read. The stack is not dark-subtracted."
                 else ->
-                    "Master dark ${darkMatch.id} is subtracted before alignment (${darkMatch.frameCount} dark frames, ISO ${darkMatch.iso})."
+                    "Master dark ${darkRecord.id} is subtracted before alignment (${darkRecord.frameCount} dark frames, ISO ${darkRecord.iso})." +
+                        if (darkMatch.crop != null) " It was cropped from the full-frame dark." else ""
             }
             encoder = if (plan.timelapseEnabled) {
                 TimelapseEncoder(
@@ -330,8 +350,8 @@ class CameraEngine(
                 { samples ->
                     val bitmap = binnedFrameBitmap(
                         samples,
-                        raw.width,
-                        raw.height,
+                        outWidth,
+                        outHeight,
                         camera.colorFilterArrangement,
                         frameOrientation,
                         blackLevel = com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
@@ -356,8 +376,8 @@ class CameraEngine(
             }
             val worker = if (useStack || onTimelapseFrame != null) {
                 StackWorker(
-                    width = raw.width,
-                    height = raw.height,
+                    width = outWidth,
+                    height = outHeight,
                     capacity = plan.processBufferFrames,
                     dark = darkSamples,
                     align = plan.stackingEnabled && !plan.integrateAsDark,
@@ -532,8 +552,8 @@ class CameraEngine(
                     stopReason = stopReason,
                     thermalStart = thermalStart,
                     batteryStart = batteryStart,
-                    rawWidth = raw.width,
-                    rawHeight = raw.height,
+                    rawWidth = outWidth,
+                    rawHeight = outHeight,
                     darkSubtracted = darkSubtracted,
                     camera = camera,
                 ),
@@ -827,6 +847,7 @@ class CameraEngine(
                     height = stack.height,
                     frameCount = stack.integrated,
                     createdAtEpochMs = startedMs,
+                    lensLabel = camera.lensLabel,
                 )
                 store.writeDarkRecord(darkDir, record)
                 notes += "Master dark ${record.id} saved from ${stack.integrated} frames at ${record.width}x${record.height}."
@@ -1214,8 +1235,8 @@ class CameraEngine(
                 if (writeDng) {
                     store.writeAtomically(dngPath) { out ->
                         DngWriter.write(
-                            characteristics = chars,
-                            result = result,
+                            characteristics = lensCharacteristics ?: chars,
+                            result = lensPhysicalId?.let { result.physicalCameraResults[it] } ?: result,
                             image = image,
                             output = out,
                             orientationDegrees = orientation,
@@ -1294,7 +1315,14 @@ class CameraEngine(
         notes: MutableList<String>,
     ): Boolean {
         if (worker == null) return true
-        if (image.width != worker.width || image.height != worker.height) {
+        val crop = activeCrop
+        val sizeMismatch = if (crop == null) {
+            image.width != worker.width || image.height != worker.height
+        } else {
+            image.width < crop.x + crop.width || image.height < crop.y + crop.height ||
+                crop.width != worker.width || crop.height != worker.height
+        }
+        if (sizeMismatch) {
             notes += "RAW size ${image.width}x${image.height} did not match the stack."
             return false
         }
@@ -1303,7 +1331,7 @@ class CameraEngine(
             return false
         }
         val samples = try {
-            copyRawSamples(image)
+            copyRawSamples(image, crop)
         } catch (error: OutOfMemoryError) {
             android.util.Log.e(TAG, "Skipped a frame that could not be copied", error)
             notes += "This frame was left out because the phone ran out of memory. Capture continued."
@@ -1667,7 +1695,11 @@ class CameraEngine(
                     device.createCaptureSession(
                         android.hardware.camera2.params.SessionConfiguration(
                             android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
-                            surfaces.map { android.hardware.camera2.params.OutputConfiguration(it) },
+                            surfaces.map { surface ->
+                                android.hardware.camera2.params.OutputConfiguration(surface).also { config ->
+                                    lensPhysicalId?.let { config.setPhysicalCameraId(it) }
+                                }
+                            },
                             { command -> handler.post(command) },
                             object : CameraCaptureSession.StateCallback() {
                                 override fun onConfigured(session: CameraCaptureSession) {
@@ -1868,7 +1900,16 @@ class CameraEngine(
         val array = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         if (array != null) builder.set(CaptureRequest.SCALER_CROP_REGION, array)
         if (characteristics?.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ZOOM_RATIO) == true) {
-            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, if (!still && camera.cropFactor > 1) lensZoom else 1f)
+        }
+    }
+
+    private fun selectLens(camera: CameraCapability) {
+        lensKey = camera.cameraId
+        lensPhysicalId = camera.physicalId
+        lensZoom = camera.lensZoom
+        lensCharacteristics = camera.physicalId?.let {
+            runCatching { cameraManager.getCameraCharacteristics(it) }.getOrNull()
         }
     }
 

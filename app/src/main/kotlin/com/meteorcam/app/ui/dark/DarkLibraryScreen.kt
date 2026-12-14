@@ -66,7 +66,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
         darks.forEach { dark ->
             Text(dark.id, style = MaterialTheme.typography.titleSmall)
             Text(
-                "Camera ${dark.cameraId} · ${dark.width}×${dark.height} · ISO ${dark.iso} · " +
+                "Lens ${dark.lensLabel.ifEmpty { "1" }}x (camera ${dark.cameraId}) · ${dark.width}×${dark.height} · ISO ${dark.iso} · " +
                     "${formatNs(dark.exposureNs)} · ${dark.frameCount} frames",
             )
             Text(

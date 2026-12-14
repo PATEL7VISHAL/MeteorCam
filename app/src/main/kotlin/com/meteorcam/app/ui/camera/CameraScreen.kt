@@ -94,7 +94,7 @@ import com.meteorcam.session.model.RunChoice
 import com.meteorcam.session.model.StorageBudget
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.formatBytes
-import com.meteorcam.session.stack.selectDark
+import com.meteorcam.session.stack.resolveDark
 
 private enum class Dial { SHUTTER, ISO, FOCUS }
 
@@ -172,7 +172,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
         val iso = plan?.iso
         val raw = camera?.selectedRaw
         val dark = if (settings.stackingEnabled && plan != null && exposure != null && iso != null && raw != null) {
-            selectDark(darks, plan.cameraId, exposure, iso, raw.width, raw.height)
+            camera?.let { resolveDark(darks, plan.cameraId, it.cropFactor, it.cropBaseKey, raw.width, raw.height, exposure, iso) }
         } else {
             null
         }
@@ -300,29 +300,51 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 Modifier.align(Alignment.TopStart).padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                report?.cameras?.filter { it.error == null }?.forEach { lens ->
-                    val selected = settings.cameraId == lens.cameraId
+                report?.cameras?.filter { it.error == null && it.physicalId == null && it.cropFactor == 1 }?.forEach { lens ->
+                    val selected = camera?.lensFacing == lens.lensFacing
                     Text(
                         text = if (lens.lensFacing == "FRONT") "Front" else "Rear",
                         color = if (selected) Color.Black else Color.White,
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) Color.White else Color.Black.copy(alpha = 0.45f))
-                            .clickable(enabled = !capturing) {
-                                coordinator.updateSettings { current ->
-                                    val limit = lens.minimumFocusDistanceDiopters
-                                    val focus = when {
-                                        limit == null || limit <= 0f -> 0f
-                                        current.focusDiopters < 0f -> 0f
-                                        current.focusDiopters > limit -> limit
-                                        else -> current.focusDiopters
-                                    }
-                                    current.copy(cameraId = lens.cameraId, focusDiopters = focus)
-                                }
+                            .clickable(enabled = !capturing && !selected) {
+                                coordinator.updateSettings { current -> withLens(current, lens) }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.labelLarge,
                     )
+                }
+            }
+            val lensChoices = report?.cameras
+                ?.filter { it.error == null && it.lensFacing == camera?.lensFacing }
+                ?.sortedBy { it.lensZoom }
+                .orEmpty()
+            if (lensChoices.size > 1) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    lensChoices.forEach { lens ->
+                        val selected = lens.cameraId == settings.cameraId
+                        val label = lens.lensLabel.ifEmpty { "1" }
+                        Box(
+                            Modifier
+                                .size(if (selected) 46.dp else 40.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) Color(0xFFFFD54F) else Color.Black.copy(alpha = 0.55f))
+                                .clickable(enabled = !capturing && !selected) {
+                                    coordinator.updateSettings { current -> withLens(current, lens) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (selected) "${label}x" else label,
+                                color = if (selected) Color.Black else Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -374,7 +396,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 val exposure = plan.exposureTimeNs
                 val iso = plan.iso
                 if (raw != null && exposure != null && iso != null) {
-                    selectDark(darks, plan.cameraId, exposure, iso, raw.width, raw.height)
+                    camera?.let { resolveDark(darks, plan.cameraId, it.cropFactor, it.cropBaseKey, raw.width, raw.height, exposure, iso)?.record }
                 } else {
                     null
                 }
@@ -608,7 +630,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     if (!settings.stackingEnabled) {
                         "Astro is off, so this shutter saves one JPEG."
                     } else if (matchedDark != null) {
-                        "Dark ${matchedDark.id} matches this shutter and ISO."
+                        "Dark ${matchedDark.id} matches this lens, shutter, and ISO."
                     } else {
                         "No matching dark. The shutter asks before a stack."
                     },
@@ -769,7 +791,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             title = { Text("Create a dark first?") },
             text = {
                 Text(
-                    "Astro stacking is on and no master dark matches this shutter and ISO. " +
+                    "Astro stacking is on and no master dark matches this lens, shutter, and ISO. " +
                         "Cover the lens, then capture a dark. Later frames subtract that dark before they are aligned and averaged.",
                 )
             },
@@ -1076,3 +1098,16 @@ private fun RunPill(label: String, selected: Boolean, enabled: Boolean, onClick:
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }
+
+private fun withLens(current: com.meteorcam.session.model.UserSettings, lens: com.meteorcam.session.model.CameraCapability) =
+    current.copy(
+        cameraId = lens.cameraId,
+        focusDiopters = lens.minimumFocusDistanceDiopters.let { limit ->
+            when {
+                limit == null || limit <= 0f -> 0f
+                current.focusDiopters < 0f -> 0f
+                current.focusDiopters > limit -> limit
+                else -> current.focusDiopters
+            }
+        },
+    )
