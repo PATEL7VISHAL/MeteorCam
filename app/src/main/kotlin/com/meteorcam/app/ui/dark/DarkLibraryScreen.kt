@@ -2,7 +2,8 @@ package com.meteorcam.app.ui.dark
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +22,7 @@ import com.meteorcam.camera.capture.EnginePhase
 import com.meteorcam.session.report.formatNs
 import java.time.Instant
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     val darks by coordinator.darks.collectAsStateWithLifecycle()
@@ -46,12 +48,14 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
                 "Automatic shutter or ISO uses the values of your last light capture, because a covered lens would change the meter.",
             style = MaterialTheme.typography.bodySmall,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { coordinator.requestDarkCapture(10) }, enabled = !busy) {
-                Text("10 frames")
-            }
-            Button(onClick = { coordinator.requestDarkCapture(30) }, enabled = !busy) {
-                Text("30 frames")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(10, 15, 20, 25, 30).forEach { frames ->
+                Button(onClick = { coordinator.requestDarkCapture(frames) }, enabled = !busy) {
+                    Text("$frames frames")
+                }
             }
         }
         if (busy) {
