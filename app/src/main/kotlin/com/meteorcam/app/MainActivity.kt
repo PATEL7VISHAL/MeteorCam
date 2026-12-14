@@ -14,6 +14,8 @@ import com.meteorcam.app.ui.theme.MeteorTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Night sessions run unattended, so the screen must not time out while the app is open.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color(0xFF07090D).toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color(0xFF07090D).toArgb()),

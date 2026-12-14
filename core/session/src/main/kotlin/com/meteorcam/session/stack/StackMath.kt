@@ -40,6 +40,41 @@ class RunningStack(val width: Int, val height: Int) {
     private var lastShiftX = 0
     private var lastShiftY = 0
     private var anchored = false
+    private var hotFor: FloatArray? = null
+    private var hot: BooleanArray? = null
+
+    /**
+     * Pixels whose dark level stands out from their same-colour neighbours. Their dark estimate is never exact,
+     * and once frames are shifted for star alignment the leftover turns into a streak, so they are left out of the mean.
+     */
+    private fun hotPixels(dark: FloatArray): BooleanArray {
+        val known = hot
+        if (known != null && hotFor === dark) return known
+        val excess = FloatArray(dark.size)
+        parallelRows(height) { from, to ->
+            for (y in max(from, 2) until minOf(to, height - 2)) {
+                val row = y * width
+                for (x in 2 until width - 2) {
+                    val i = row + x
+                    excess[i] = dark[i] - 0.25f * (dark[i - 2] + dark[i + 2] + dark[i - 2 * width] + dark[i + 2 * width])
+                }
+            }
+        }
+        val step = 7
+        val sample = FloatArray(dark.size / step + 1)
+        var n = 0
+        var i = 0
+        while (i < excess.size) {
+            sample[n++] = abs(excess[i])
+            i += step
+        }
+        java.util.Arrays.sort(sample, 0, n)
+        val limit = 4f * 1.4826f * sample[n / 2] + 1f
+        val mask = BooleanArray(dark.size) { abs(excess[it]) > limit }
+        hotFor = dark
+        hot = mask
+        return mask
+    }
 
     fun add(samples: ShortArray, dark: FloatArray?, align: Boolean): AddResult {
         val pixels = width * height
@@ -88,6 +123,7 @@ class RunningStack(val width: Int, val height: Int) {
         val xStart = max(0, -dx)
         val xEnd = minOf(width, width - dx)
         if (xStart >= xEnd) return
+        val skip = if (dark != null) hotPixels(dark) else null
         parallelRows(height) { from, to ->
             for (y in from until to) {
                 val sourceY = y + dy
@@ -100,6 +136,7 @@ class RunningStack(val width: Int, val height: Int) {
                     }
                 } else {
                     for (x in xStart until xEnd) {
+                        if (skip!![sourceRow + x]) continue
                         blend(destinationRow + x, rawSample(samples[sourceRow + x]).toFloat() - dark[sourceRow + x])
                     }
                 }

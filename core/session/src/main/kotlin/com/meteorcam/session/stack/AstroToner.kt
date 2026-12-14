@@ -30,7 +30,9 @@ class AstroSmoothing(private val keep: Float = 0.8f) {
             wbB = newWbB
             primed = true
         } else {
-            sigma = sigma * keep + newSigma * (1f - keep)
+            // Noise falls as the temporal average fills up, so a drop is followed quickly and only a rise is smoothed.
+            val hold = if (newSigma < sigma) keep * 0.5f else keep
+            sigma = sigma * hold + newSigma * (1f - hold)
             wbR = wbR * keep + newWbR * (1f - keep)
             wbB = wbB * keep + newWbB * (1f - keep)
         }
@@ -80,7 +82,7 @@ class TemporalMean(private val window: Int) {
 
 private const val CURVE = 0.4f
 private const val PEDESTAL = 0.11f
-private const val SATURATION = 1.1f
+private const val SATURATION = 0.8f
 private const val WHITE_SIGMAS = 60f
 private const val TONE_STEPS = 16f
 
@@ -145,7 +147,10 @@ fun astroGrade(
     val gainB = smoothing.wbB
 
     val scratch = FloatArray(size)
+    // Sky grain is smoothed harder than stars: the wide copy is mixed in only where the signal is near the noise.
+    val wide = luma.copyOf()
     boxBlur(luma, scratch, width, height)
+    repeat(3) { boxBlur(wide, scratch, width, height) }
     for (plane in planes) {
         boxBlur(plane, scratch, width, height)
         boxBlur(plane, scratch, width, height)
@@ -159,7 +164,9 @@ fun astroGrade(
         for (y in y0 until y1) {
             for (x in 0 until width) {
                 val i = y * width + x
-                val signal = luma[i] * inverseSigma
+                val sharp = luma[i] * inverseSigma
+                val skyMix = (1f - (sharp - 1.5f) / 3f).coerceIn(0f, 1f)
+                val signal = sharp + (wide[i] * inverseSigma - sharp) * skyMix
                 val tone = if (signal < 0f) {
                     negativeTone[min((-signal * TONE_STEPS).toInt(), negativeTone.size - 1)]
                 } else {

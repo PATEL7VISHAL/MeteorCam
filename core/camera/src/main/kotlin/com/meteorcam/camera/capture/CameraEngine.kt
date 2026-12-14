@@ -349,9 +349,10 @@ class CameraEngine(
             val exposureSeconds = (plan.exposureTimeNs ?: 0L) / 1e9
             val gradeTemporal = com.meteorcam.session.stack.TemporalMean(
                 when {
-                    exposureSeconds <= 1.0 -> 3
-                    exposureSeconds <= 2.0 -> 2
-                    else -> 1
+                    exposureSeconds <= 1.0 -> 6
+                    exposureSeconds <= 2.0 -> 4
+                    exposureSeconds <= 4.0 -> 3
+                    else -> 2
                 },
             )
             val makeTimelapseFrame: ((ShortArray) -> android.graphics.Bitmap?)? = if (videoEncoder == null) {
