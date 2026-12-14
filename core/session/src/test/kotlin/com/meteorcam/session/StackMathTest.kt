@@ -2,13 +2,9 @@ package com.meteorcam.session
 
 import com.meteorcam.session.model.DarkRecord
 import com.meteorcam.session.stack.benchmarkField
-import com.meteorcam.session.stack.astroPreviewGrade
 import com.meteorcam.session.stack.bayerChannel
 import com.meteorcam.session.stack.selectKth
 import com.meteorcam.session.stack.blackLevelOf
-import com.meteorcam.session.stack.gradedChannel
-import com.meteorcam.session.stack.skyGrade
-import com.meteorcam.session.stack.timelapseTone
 import com.meteorcam.session.stack.RawFrameBuffer
 import com.meteorcam.session.stack.RunningStack
 import com.meteorcam.session.stack.Star
@@ -101,40 +97,37 @@ class StackMathTest {
     }
 
     @Test
-    fun timelapseGradeHoldsTheSkyDownAndKeepsAMeteorBright() {
-        val count = 200
-        val red = FloatArray(count) { 40f }
-        val green = FloatArray(count) { 70f }
-        val blue = FloatArray(count) { 36f }
-        red[0] = 900f
-        green[0] = 880f
-        blue[0] = 860f
-        val grade = skyGrade(red, green, blue, count)
-        val skyLuma = 0.25f * 40f * grade.gainR + 0.5f * 70f + 0.25f * 36f * grade.gainB
-        val sky = gradedChannel(40f * grade.gainR, skyLuma, timelapseTone(skyLuma, grade))
-        val meteorLuma = 0.25f * 900f * grade.gainR + 0.5f * 880f + 0.25f * 860f * grade.gainB
-        val meteor = gradedChannel(900f * grade.gainR, meteorLuma, timelapseTone(meteorLuma, grade))
-        assertTrue(sky < 90)
-        assertTrue(meteor > 220)
+    fun astroGradeFlattensVignettingLiftsTheSkyAndKeepsAStarBright() {
+        val width = 192
+        val height = 144
+        val red = FloatArray(width * height)
+        val green = FloatArray(width * height)
+        val blue = FloatArray(width * height)
+        val random = java.util.Random(3)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val dx = (x - width / 2f) / (width / 2f)
+                val dy = (y - height / 2f) / (height / 2f)
+                val vignette = 1f - 0.5f * (dx * dx + dy * dy)
+                val i = y * width + x
+                red[i] = 10f * vignette + random.nextGaussian().toFloat() * 0.6f
+                green[i] = 14f * vignette + random.nextGaussian().toFloat() * 0.6f
+                blue[i] = 6f * vignette + random.nextGaussian().toFloat() * 0.6f
+            }
+        }
+        val star = 40 * width + 50
+        red[star] += 500f
+        green[star] += 500f
+        blue[star] += 500f
+        val pixels = com.meteorcam.session.stack.astroGrade(red, green, blue, width, height)
+        fun luma(i: Int) = ((pixels[i] shr 16 and 0xFF) + (pixels[i] shr 8 and 0xFF) + (pixels[i] and 0xFF)) / 3
+        fun patch(cx: Int, cy: Int) = (-10..10).sumOf { dy -> (-10..10).sumOf { dx -> luma((cy + dy) * width + cx + dx) } } / 441
+        val center = patch(96, 72)
+        val corner = patch(20, 20)
+        assertTrue("center $center", center in 12..70)
+        assertTrue("corner $corner vs center $center", kotlin.math.abs(center - corner) < 14)
+        assertTrue("star ${luma(star)}", luma(star) > 150)
         assertEquals(64f, blackLevelOf("BlackLevelPattern([64, 64, 64, 64])"), 0.1f)
-    }
-
-    @Test
-    fun astroPreviewKeepsANoisySkyDarkAndAStarBright() {
-        val count = 2000
-        val red = FloatArray(count) { 100f + (it % 7) - 3f }
-        val green = FloatArray(count) { 110f + (it % 5) - 2f }
-        val blue = FloatArray(count) { 90f + (it % 6) - 3f }
-        red[0] = 800f
-        green[0] = 900f
-        blue[0] = 700f
-        val grade = astroPreviewGrade(red, green, blue, count)
-        val skyLuma = 0.25f * 100f * grade.gainR + 0.5f * 110f + 0.25f * 90f * grade.gainB
-        val sky = gradedChannel(100f * grade.gainR, skyLuma, timelapseTone(skyLuma, grade))
-        val starLuma = 0.25f * 800f * grade.gainR + 0.5f * 900f + 0.25f * 700f * grade.gainB
-        val star = gradedChannel(900f, starLuma, timelapseTone(starLuma, grade))
-        assertTrue("sky was $sky", sky < 60)
-        assertTrue("star was $star", star > 160)
     }
 
     @Test

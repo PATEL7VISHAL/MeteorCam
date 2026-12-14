@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.meteorcam.app.ui.AdaptiveDensity
 import com.meteorcam.app.ui.MeteorNav
 import com.meteorcam.app.ui.theme.MeteorTheme
 
@@ -19,8 +20,10 @@ class MainActivity : ComponentActivity() {
         )
         val coordinator = (application as MeteorCamApp).captureCoordinator
         setContent {
-            MeteorTheme {
-                MeteorNav(coordinator)
+            AdaptiveDensity {
+                MeteorTheme {
+                    MeteorNav(coordinator)
+                }
             }
         }
     }

@@ -344,6 +344,7 @@ class CameraEngine(
                 facingBack = camera.lensFacing != "FRONT",
             )
             val videoEncoder = encoder
+            val gradeSmoothing = com.meteorcam.session.stack.AstroSmoothing()
             val onTimelapseFrame: ((ShortArray) -> Unit)? = if (videoEncoder == null) {
                 null
             } else {
@@ -357,6 +358,7 @@ class CameraEngine(
                         blackLevel = com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
                         dark = darkSamples,
                         levelScale = levelScaleFor(camera.whiteLevel),
+                        smoothing = gradeSmoothing,
                     )
                     if (bitmap != null) {
                         try {

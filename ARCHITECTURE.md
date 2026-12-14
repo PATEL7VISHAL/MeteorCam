@@ -68,3 +68,8 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 - Quick presets (`QuickPresets.kt`) are generated from the camera limits into `presets.json`; user presets are kept on regeneration.
 - The camera screen checks for a matching dark when the shutter is pressed, before any countdown. Choosing a dark locks shutter and ISO. The Dark tab uses the last light capture's values when shutter or ISO is automatic.
 - `assembleRelease` is minified and signed with the debug key for local installs. Use a real keystore to publish.
+
+## Grading and adaptive UI
+
+- `astroGrade` (`AstroToner.kt`) renders both the stack preview and timelapse frames from 2x2-binned linear RGB. It measures sky and vignetting on a coarse low-percentile grid and removes it, so the whole frame sits on one level. The sky is lifted to a dark-blue pedestal instead of being clipped to black, noise below it is compressed softly, colour is blurred more than brightness, and a moderate saturation boost keeps stars coloured. The tone curve is a lookup table; row loops run in parallel. `AstroSmoothing` carries noise and white-balance estimates between timelapse frames to avoid flicker. The stack preview is graded at half resolution and written at sensor size.
+- `AdaptiveDensity` (`ui/AdaptiveDensity.kt`) scales all dp and sp when the screen has fewer dp than the Pixel 6a, which leaves its layout unchanged.
