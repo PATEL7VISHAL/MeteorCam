@@ -83,6 +83,12 @@ class TemporalMean(private val window: Int) {
 private const val CURVE = 0.4f
 private const val PEDESTAL = 0.11f
 private const val SATURATION = 0.8f
+private val WIDE_PASSES = 1
+private val WIDE_FACTOR = 4
+private val CHROMA_FACTOR = 2
+private val CHROMA_PASSES = 2
+private val SKY_CHROMA_KEEP = 0.35f
+private val SKY_EDGE = 3.5f
 private const val WHITE_SIGMAS = 60f
 private const val TONE_STEPS = 16f
 
@@ -150,11 +156,9 @@ fun astroGrade(
     // Sky grain is smoothed harder than stars: the wide copy is mixed in only where the signal is near the noise.
     val wide = luma.copyOf()
     boxBlur(luma, scratch, width, height)
-    repeat(3) { boxBlur(wide, scratch, width, height) }
+    blurScaled(wide, width, height, WIDE_FACTOR, WIDE_PASSES)
     for (plane in planes) {
-        boxBlur(plane, scratch, width, height)
-        boxBlur(plane, scratch, width, height)
-        boxBlur(plane, scratch, width, height)
+        blurScaled(plane, width, height, CHROMA_FACTOR, CHROMA_PASSES)
     }
 
     val positiveTone = TONE_POSITIVE
@@ -165,7 +169,7 @@ fun astroGrade(
             for (x in 0 until width) {
                 val i = y * width + x
                 val sharp = luma[i] * inverseSigma
-                val skyMix = (1f - (sharp - 1.5f) / 3f).coerceIn(0f, 1f)
+                val skyMix = (1f - (sharp - SKY_EDGE) / 4f).coerceIn(0f, 1f)
                 val signal = sharp + (wide[i] * inverseSigma - sharp) * skyMix
                 val tone = if (signal < 0f) {
                     negativeTone[min((-signal * TONE_STEPS).toInt(), negativeTone.size - 1)]
@@ -177,7 +181,7 @@ fun astroGrade(
                 val b = blue[i] * gainB
                 val smoothLuma = 0.25f * r + 0.5f * g + 0.25f * b
                 // Colour offset relative to local brightness, damped where only noise is present.
-                val damp = 1f / max(kotlin.math.abs(smoothLuma) + 2f * sigmaUsed, 1e-3f)
+                val damp = SKY_CHROMA_KEEP.let { 1f + (it - 1f) * skyMix } / max(kotlin.math.abs(smoothLuma) + 2f * sigmaUsed, 1e-3f)
                 val skyWeight = (1f - signal / 6f).coerceIn(0f, 1f)
                 val tintR = 1f + (SKY_TINT_R - 1f) * skyWeight
                 val tintG = 1f + (SKY_TINT_G - 1f) * skyWeight
@@ -383,6 +387,58 @@ private class BackgroundGrid(
                     }
                     grid[row * columns + column] = sum / weight
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Wide blur at low cost: average [factor] x [factor] blocks, blur the small image, then interpolate back.
+ * Overwrites [plane]. The result is as smooth as many full-size passes for a fraction of the work.
+ */
+private fun blurScaled(plane: FloatArray, width: Int, height: Int, factor: Int, passes: Int) {
+    val sw = (width + factor - 1) / factor
+    val sh = (height + factor - 1) / factor
+    if (sw < 3 || sh < 3) {
+        val scratch = FloatArray(plane.size)
+        repeat(passes) { boxBlur(plane, scratch, width, height) }
+        return
+    }
+    val small = FloatArray(sw * sh)
+    parallelRows(sh) { y0, y1 ->
+        for (sy in y0 until y1) {
+            val yStart = sy * factor
+            val yEnd = min(height, yStart + factor)
+            for (sx in 0 until sw) {
+                val xStart = sx * factor
+                val xEnd = min(width, xStart + factor)
+                var sum = 0f
+                for (y in yStart until yEnd) {
+                    val row = y * width
+                    for (x in xStart until xEnd) sum += plane[row + x]
+                }
+                small[sy * sw + sx] = sum / ((yEnd - yStart) * (xEnd - xStart))
+            }
+        }
+    }
+    val scratch = FloatArray(small.size)
+    repeat(passes) { boxBlur(small, scratch, sw, sh) }
+    val inverse = 1f / factor
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            val fy = ((y + 0.5f) * inverse - 0.5f).coerceIn(0f, (sh - 1).toFloat())
+            val y0i = fy.toInt()
+            val y1i = min(sh - 1, y0i + 1)
+            val ty = fy - y0i
+            val row = y * width
+            for (x in 0 until width) {
+                val fx = ((x + 0.5f) * inverse - 0.5f).coerceIn(0f, (sw - 1).toFloat())
+                val x0i = fx.toInt()
+                val x1i = min(sw - 1, x0i + 1)
+                val tx = fx - x0i
+                val top = small[y0i * sw + x0i] * (1f - tx) + small[y0i * sw + x1i] * tx
+                val bottom = small[y1i * sw + x0i] * (1f - tx) + small[y1i * sw + x1i] * tx
+                plane[row + x] = top * (1f - ty) + bottom * ty
             }
         }
     }
