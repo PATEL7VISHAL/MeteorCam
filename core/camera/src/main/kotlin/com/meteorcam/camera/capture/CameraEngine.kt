@@ -356,6 +356,8 @@ class CameraEngine(
                     else -> 2
                 },
             )
+            // Frames under a second leave little time to grade, so they are graded at a quarter of the size.
+            val gradeBin = if (exposureSeconds <= 1.0) 2 else 1
             val makeTimelapseFrame: ((ShortArray) -> android.graphics.Bitmap?)? = if (videoEncoder == null) {
                 null
             } else {
@@ -374,6 +376,7 @@ class CameraEngine(
                         levelScale = levelScaleFor(camera.whiteLevel),
                         smoothing = gradeSmoothing,
                         temporal = gradeTemporal,
+                        extraBin = gradeBin,
                     )
                     if (warmUp && frame != null && plan.frameCount?.let { it > 2 } != false) {
                         frame.recycle()
