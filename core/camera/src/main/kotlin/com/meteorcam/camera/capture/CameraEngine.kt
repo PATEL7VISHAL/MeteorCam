@@ -374,6 +374,7 @@ class CameraEngine(
                         levelScale = levelScaleFor(camera.whiteLevel),
                         smoothing = gradeSmoothing,
                         temporal = gradeTemporal,
+                        crisp = camera.cameraId.contains('#'),
                     )
                     if (warmUp && frame != null && plan.frameCount?.let { it > 2 } != false) {
                         frame.recycle()
@@ -909,6 +910,7 @@ class CameraEngine(
                             facingBack = camera.lensFacing != "FRONT",
                         ),
                         levelScale = levelScaleFor(camera.whiteLevel),
+                        crisp = camera.cameraId.contains('#'),
                     )
                 } catch (error: Throwable) {
                     notes += "Stack preview was not written: ${error.message}"

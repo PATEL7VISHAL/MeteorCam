@@ -116,6 +116,7 @@ fun astroGrade(
     width: Int,
     height: Int,
     smoothing: AstroSmoothing = AstroSmoothing(),
+    crisp: Boolean = false,
 ): IntArray {
     val size = width * height
     val pixels = IntArray(size)
@@ -157,23 +158,26 @@ fun astroGrade(
     val wide = luma.copyOf()
     val raw = luma.copyOf()
     boxBlur(luma, scratch, width, height)
-    blurScaled(wide, width, height, WIDE_FACTOR, WIDE_PASSES)
+    blurScaled(wide, width, height, if (crisp) 2 else WIDE_FACTOR, WIDE_PASSES)
     for (plane in planes) {
-        blurScaled(plane, width, height, CHROMA_FACTOR, CHROMA_PASSES)
+        blurScaled(plane, width, height, if (crisp) 1 else CHROMA_FACTOR, CHROMA_PASSES)
     }
 
     val positiveTone = TONE_POSITIVE
     val negativeTone = TONE_NEGATIVE
     val inverseSigma = 1f / sigmaUsed
+    val skyEdge = if (crisp) 2f else SKY_EDGE
+    val starBoost = if (crisp) 0.3f else 0f
     parallelRows(height) { y0, y1 ->
         for (y in y0 until y1) {
             for (x in 0 until width) {
                 val i = y * width + x
                 val soft = luma[i] * inverseSigma
-                val skyMix = (1f - (soft - SKY_EDGE) / 4f).coerceIn(0f, 1f)
+                val skyMix = (1f - (soft - skyEdge) / 4f).coerceIn(0f, 1f)
                 // Stars use the unblurred luma so their cores stay crisp; only the sky takes the 3x3 blur.
                 val sharp = raw[i] * inverseSigma + (soft - raw[i] * inverseSigma) * skyMix
-                val signal = sharp + (wide[i] * inverseSigma - sharp) * skyMix
+                val wideSignal = wide[i] * inverseSigma
+                val signal = sharp + (wideSignal - sharp) * skyMix + starBoost * (1f - skyMix) * max(sharp - wideSignal, 0f)
                 val tone = if (signal < 0f) {
                     negativeTone[min((-signal * TONE_STEPS).toInt(), negativeTone.size - 1)]
                 } else {
