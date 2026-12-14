@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
@@ -77,6 +79,9 @@ import com.meteorcam.session.analysis.isoFollowsScene
 import com.meteorcam.session.analysis.isoScale
 import com.meteorcam.session.analysis.lensSupportsAutoFocus
 import com.meteorcam.session.analysis.lockIso
+import com.meteorcam.session.analysis.QuickPreset
+import com.meteorcam.session.analysis.applyQuickPreset
+import com.meteorcam.session.analysis.matchesQuickPreset
 import com.meteorcam.session.analysis.lockedCaptureSettings
 import com.meteorcam.session.analysis.lockShutter
 import com.meteorcam.session.analysis.nearestStopIndex
@@ -107,6 +112,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     val disk by coordinator.diskBytes.collectAsStateWithLifecycle()
     val measuredFrame by coordinator.frameMeasurement.collectAsStateWithLifecycle()
     val darks by coordinator.darks.collectAsStateWithLifecycle()
+    val presets by coordinator.presets.collectAsStateWithLifecycle()
     val saving by coordinator.saving.collectAsStateWithLifecycle()
     var granted by remember { mutableStateOf(false) }
     var dial by remember { mutableStateOf(Dial.SHUTTER) }
@@ -330,7 +336,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                         val label = lens.lensLabel.ifEmpty { "1" }
                         Box(
                             Modifier
-                                .size(if (selected) 46.dp else 40.dp)
+                                .size(42.dp)
                                 .clip(CircleShape)
                                 .background(if (selected) Color(0xFFFFD54F) else Color.Black.copy(alpha = 0.55f))
                                 .clickable(enabled = !capturing && !selected) {
@@ -410,14 +416,28 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             }
             val isoShown = if (isoAuto) meter?.iso ?: settings.iso else settings.iso
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                DialColumn("Shutter", shutterNs?.let(::formatShutter) ?: "—", dial == Dial.SHUTTER, shutterAuto) { dial = Dial.SHUTTER }
-                DialColumn("ISO", isoShown.toString(), dial == Dial.ISO, isoAuto) { dial = Dial.ISO }
-                DialColumn(
-                    "Focus",
-                    if (focusAuto) "Auto" else formatFocus(settings.focusDiopters),
-                    dial == Dial.FOCUS,
-                    focusAuto,
-                ) { dial = Dial.FOCUS }
+                Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                    PresetButton(
+                        presets = presets,
+                        enabled = !capturing && camera != null,
+                        isActive = { preset -> matchesQuickPreset(settings, preset, camera) },
+                        onPick = { preset ->
+                            coordinator.updateSettings(refreshPreview = true) { applyQuickPreset(it, preset, camera) }
+                        },
+                        camera = camera,
+                    )
+                }
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    DialColumn("Shutter", shutterNs?.let(::formatShutter) ?: "—", dial == Dial.SHUTTER, shutterAuto) { dial = Dial.SHUTTER }
+                    DialColumn("ISO", isoShown.toString(), dial == Dial.ISO, isoAuto) { dial = Dial.ISO }
+                    DialColumn(
+                        "Focus",
+                        if (focusAuto) "Auto" else formatFocus(settings.focusDiopters),
+                        dial == Dial.FOCUS,
+                        focusAuto,
+                    ) { dial = Dial.FOCUS }
+                }
+                Spacer(Modifier.width(48.dp))
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 AutoMark(
@@ -1111,3 +1131,67 @@ private fun withLens(current: com.meteorcam.session.model.UserSettings, lens: co
             }
         },
     )
+
+@Composable
+private fun PresetButton(
+    presets: List<QuickPreset>,
+    enabled: Boolean,
+    isActive: (QuickPreset) -> Boolean,
+    onPick: (QuickPreset) -> Unit,
+    camera: com.meteorcam.session.model.CameraCapability?,
+) {
+    var open by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val tint = if (enabled && presets.isNotEmpty()) scheme.primary else scheme.onSurface.copy(alpha = 0.3f)
+    Box {
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(enabled = enabled && presets.isNotEmpty()) { open = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(22.dp)) {
+                val stroke = 2.dp.toPx()
+                val knobs = floatArrayOf(0.7f, 0.3f, 0.6f)
+                for (row in 0..2) {
+                    val y = size.height * (0.2f + 0.3f * row)
+                    drawLine(tint, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), stroke)
+                    drawCircle(tint, 3.2.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * knobs[row], y))
+                }
+            }
+        }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text(
+                "Quick presets",
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            presets.forEach { preset ->
+                val active = isActive(preset)
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                preset.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (active) scheme.primary else scheme.onSurface,
+                            )
+                            val focus = if (preset.focusAuto && lensSupportsAutoFocus(camera?.afModes.orEmpty())) "AF" else "∞"
+                            Text(
+                                "${formatShutter(preset.shutterNs)} · ISO ${preset.iso} · $focus — ${preset.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    onClick = {
+                        open = false
+                        onPick(preset)
+                    },
+                )
+            }
+        }
+    }
+}

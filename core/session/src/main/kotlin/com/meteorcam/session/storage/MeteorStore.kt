@@ -84,6 +84,30 @@ class MeteorStore(val root: Path) {
         writeTextAtomic(root.resolve("settings.json"), json.encodeToString(UserSettings.serializer(), settings))
     }
 
+    fun readQuickPresets(): List<com.meteorcam.session.analysis.QuickPreset>? {
+        val path = root.resolve("presets.json")
+        if (!Files.isRegularFile(path)) return null
+        return try {
+            json.decodeFromString(
+                kotlinx.serialization.builtins.ListSerializer(com.meteorcam.session.analysis.QuickPreset.serializer()),
+                Files.readString(path),
+            ).takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun writeQuickPresets(presets: List<com.meteorcam.session.analysis.QuickPreset>) {
+        prepare()
+        writeTextAtomic(
+            root.resolve("presets.json"),
+            json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(com.meteorcam.session.analysis.QuickPreset.serializer()),
+                presets,
+            ),
+        )
+    }
+
     fun writeCapability(report: DeviceCapabilityReport, text: String) {
         prepare()
         writeTextAtomic(reportsDir.resolve("capability.json"), json.encodeToString(DeviceCapabilityReport.serializer(), report))

@@ -77,6 +77,9 @@ class CaptureCoordinator(private val context: Context) {
     val viewMeter: StateFlow<ViewMeter?> = _viewMeter.asStateFlow()
     private val _frameMeasurement = MutableStateFlow<FrameMeasurement?>(null)
     val frameMeasurement: StateFlow<FrameMeasurement?> = _frameMeasurement.asStateFlow()
+    private val _presets = MutableStateFlow<List<com.meteorcam.session.analysis.QuickPreset>>(emptyList())
+    val presets: StateFlow<List<com.meteorcam.session.analysis.QuickPreset>> = _presets.asStateFlow()
+
     private val _darks = MutableStateFlow<List<DarkRecord>>(emptyList())
     val darks: StateFlow<List<DarkRecord>> = _darks.asStateFlow()
     private val _galleryNote = MutableStateFlow<String?>(null)
@@ -132,6 +135,7 @@ class CaptureCoordinator(private val context: Context) {
             store.writeFrameMeasurement(it)
         }
         _darks.value = store.listDarks()
+        _presets.value = store.readQuickPresets().orEmpty()
         _throughput.value = store.readPhoneThroughput()
         ensureGalleryFolder()
         if (recovery.interruptedIds.isNotEmpty()) {
@@ -186,6 +190,16 @@ class CaptureCoordinator(private val context: Context) {
             store.writeCapability(report, text)
             _capability.value = report
             _capabilityText.value = text
+            if (_presets.value.isEmpty()) {
+                val base = report.cameras.firstOrNull {
+                    it.cameraId == report.defaultCameraId && it.error == null
+                } ?: report.cameras.firstOrNull { it.error == null }
+                if (base != null) {
+                    val generated = com.meteorcam.session.analysis.generateQuickPresets(base)
+                    store.writeQuickPresets(generated)
+                    _presets.value = generated
+                }
+            }
             val snap = snapSettings(_settings.value, report.cameras, report.defaultCameraId)
             if (snap.settings != _settings.value) {
                 _settings.value = snap.settings
