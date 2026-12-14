@@ -345,6 +345,7 @@ class CameraEngine(
             )
             val videoEncoder = encoder
             val gradeSmoothing = com.meteorcam.session.stack.AstroSmoothing()
+            var gradePrimed = false
             // Short exposures are noisy, so a few consecutive frames are averaged for each video frame.
             val exposureSeconds = (plan.exposureTimeNs ?: 0L) / 1e9
             val gradeTemporal = com.meteorcam.session.stack.TemporalMean(
@@ -359,7 +360,10 @@ class CameraEngine(
                 null
             } else {
                 { samples ->
-                    binnedFrameBitmap(
+                    // The first frame primes the noise and colour estimates, so it is graded but not put in the video.
+                    val warmUp = !gradePrimed
+                    gradePrimed = true
+                    val frame = binnedFrameBitmap(
                         samples,
                         outWidth,
                         outHeight,
@@ -371,6 +375,12 @@ class CameraEngine(
                         smoothing = gradeSmoothing,
                         temporal = gradeTemporal,
                     )
+                    if (warmUp && frame != null && plan.frameCount?.let { it > 2 } != false) {
+                        frame.recycle()
+                        null
+                    } else {
+                        frame
+                    }
                 }
             }
             val encodeTimelapseFrame: ((android.graphics.Bitmap) -> Unit)? = if (videoEncoder == null) {
