@@ -248,6 +248,9 @@ class CaptureCoordinator(private val context: Context) {
     fun sessionPreviewPath(sessionId: String): String =
         store.sessionsDir.resolve(sessionId).resolve("master_stack").resolve("preview.jpg").toString()
 
+    fun sessionStackRecord(sessionId: String) =
+        store.readStackRecord(store.sessionsDir.resolve(sessionId))
+
     fun sessionGalleryLocation(sessionId: String): String? =
         store.readGalleryLocation(store.sessionsDir.resolve(sessionId))
 

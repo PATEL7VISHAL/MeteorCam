@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -166,8 +167,15 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
                         }
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(id, style = MaterialTheme.typography.titleMedium)
+                            val stack by produceState<com.meteorcam.session.model.StackRecord?>(null, id, generation) {
+                                value = withContext(Dispatchers.IO) { coordinator.sessionStackRecord(id) }
+                            }
+                            val counts = stack?.let {
+                                val missed = if (it.bufferOverflows > 0) " · ${it.bufferOverflows} dropped" else ""
+                                "${session.manifest.capturedFrames} shot · ${it.integratedFrames} stacked · ${it.alignmentSkips} skipped$missed"
+                            } ?: "${session.manifest.capturedFrames} frames"
                             Text(
-                                "${session.manifest.capturedFrames} frames · ${session.manifest.status}",
+                                "$counts · ${session.manifest.status}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             AgoText(session.manifest.startedAtEpochMs)
