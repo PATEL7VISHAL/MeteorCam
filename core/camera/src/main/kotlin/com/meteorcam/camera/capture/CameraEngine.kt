@@ -345,6 +345,15 @@ class CameraEngine(
             )
             val videoEncoder = encoder
             val gradeSmoothing = com.meteorcam.session.stack.AstroSmoothing()
+            // Short exposures are noisy, so a few consecutive frames are averaged for each video frame.
+            val exposureSeconds = (plan.exposureTimeNs ?: 0L) / 1e9
+            val gradeTemporal = com.meteorcam.session.stack.TemporalMean(
+                when {
+                    exposureSeconds <= 1.0 -> 3
+                    exposureSeconds <= 2.0 -> 2
+                    else -> 1
+                },
+            )
             val makeTimelapseFrame: ((ShortArray) -> android.graphics.Bitmap?)? = if (videoEncoder == null) {
                 null
             } else {
@@ -359,6 +368,7 @@ class CameraEngine(
                         dark = darkSamples,
                         levelScale = levelScaleFor(camera.whiteLevel),
                         smoothing = gradeSmoothing,
+                        temporal = gradeTemporal,
                     )
                 }
             }
@@ -1158,7 +1168,8 @@ class CameraEngine(
     private fun streamFrameDurationNs(plan: CapturePlan, camera: CameraCapability): Long {
         val exposure = plan.exposureTimeNs ?: 0L
         val minFrame = camera.selectedRaw?.minFrameDurationNs ?: 0L
-        val paced = if (plan.timelapseEnabled && plan.timelapseFps > 0) {
+        // With stacking on, every frame helps the stack, so the timelapse cadence must not slow capture.
+        val paced = if (plan.timelapseEnabled && !plan.stackingEnabled && plan.timelapseFps > 0) {
             1_000_000_000L / plan.timelapseFps
         } else {
             0L

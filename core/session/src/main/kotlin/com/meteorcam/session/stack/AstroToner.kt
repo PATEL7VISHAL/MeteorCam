@@ -37,6 +37,47 @@ class AstroSmoothing(private val keep: Float = 0.8f) {
     }
 }
 
+/**
+ * Rolling average over the last few frames of a timelapse, applied before grading.
+ * Noise falls by about the square root of [window] while stars barely move across a few short exposures.
+ * Used by one thread only, one instance per run.
+ */
+class TemporalMean(private val window: Int) {
+    private var mean: Array<FloatArray>? = null
+    private var seen = 0
+
+    /** Replaces the planes with the rolling average that includes them. */
+    fun blend(red: FloatArray, green: FloatArray, blue: FloatArray) {
+        if (window <= 1) return
+        val planes = arrayOf(red, green, blue)
+        val state = mean
+        if (state == null || state[0].size != red.size) {
+            mean = Array(3) { planes[it].copyOf() }
+            seen = 1
+            return
+        }
+        seen += 1
+        val weight = 1f / min(seen, window)
+        for (c in 0 until 3) {
+            val m = state[c]
+            val frame = planes[c]
+            val chunks = max(1, Runtime.getRuntime().availableProcessors())
+            val per = (m.size + chunks - 1) / chunks
+            parallelRows(chunks) { from, to ->
+                for (chunk in from until to) {
+                    val start = chunk * per
+                    val end = min(m.size, start + per)
+                    for (i in start until end) {
+                        val next = m[i] + (frame[i] - m[i]) * weight
+                        m[i] = next
+                        frame[i] = next
+                    }
+                }
+            }
+        }
+    }
+}
+
 private const val CURVE = 0.4f
 private const val PEDESTAL = 0.11f
 private const val SATURATION = 1.1f
@@ -97,7 +138,8 @@ fun astroGrade(
         }
     }
     val sigma = noiseSigma(luma, width, height)
-    smoothing.blend(sigma, wbR, wbB)
+    val starBalance = starBalance(red, green, blue, luma, sigma, wbR, wbB)
+    smoothing.blend(sigma, starBalance.first, starBalance.second)
     val sigmaUsed = max(smoothing.sigma, 0.25f)
     val gainR = smoothing.wbR
     val gainB = smoothing.wbB
@@ -105,6 +147,7 @@ fun astroGrade(
     val scratch = FloatArray(size)
     boxBlur(luma, scratch, width, height)
     for (plane in planes) {
+        boxBlur(plane, scratch, width, height)
         boxBlur(plane, scratch, width, height)
         boxBlur(plane, scratch, width, height)
     }
@@ -143,6 +186,39 @@ fun astroGrade(
         }
     }
     return pixels
+}
+
+/**
+ * Red and blue gains that make the stars neutral. Sky glow is rarely neutral, so a balance taken from the sky alone
+ * leaves stars tinted. Falls back toward the sky balance when too few star pixels are found.
+ */
+private fun starBalance(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    luma: FloatArray,
+    sigma: Float,
+    skyR: Float,
+    skyB: Float,
+): Pair<Float, Float> {
+    val limit = 5f * max(sigma, 0.25f)
+    var sumR = 0.0
+    var sumG = 0.0
+    var sumB = 0.0
+    var count = 0
+    for (i in luma.indices) {
+        if (luma[i] > limit) {
+            sumR += red[i]
+            sumG += green[i]
+            sumB += blue[i]
+            count += 1
+        }
+    }
+    if (count < 25 || sumR <= 0.0 || sumB <= 0.0 || sumG <= 0.0) return Pair(skyR, skyB)
+    val starR = (sumG / sumR).toFloat().coerceIn(0.55f, 3f)
+    val starB = (sumG / sumB).toFloat().coerceIn(0.55f, 3f)
+    val confidence = (count / 200f).coerceAtMost(1f)
+    return Pair(skyR + (starR - skyR) * confidence, skyB + (starB - skyB) * confidence)
 }
 
 private fun channelByte(value: Float): Int = (value.coerceIn(0f, 1f) * 255f + 0.5f).toInt()

@@ -147,6 +147,7 @@ internal fun binnedFrameBitmap(
     dark: FloatArray? = null,
     levelScale: Float = 1f,
     smoothing: AstroSmoothing = AstroSmoothing(),
+    temporal: com.meteorcam.session.stack.TemporalMean? = null,
 ): Bitmap? {
     if (width < 2 || height < 2 || samples.size < width * height) return null
     val pattern = colorFilter ?: "RGGB"
@@ -173,6 +174,7 @@ internal fun binnedFrameBitmap(
             }
         }
     }
+    temporal?.blend(red, green, blue)
     val pixels = astroGrade(red, green, blue, binWidth, binHeight, smoothing)
     return upright(Bitmap.createBitmap(pixels, binWidth, binHeight, Bitmap.Config.ARGB_8888), orientationDegrees, evenSize = true)
 }
