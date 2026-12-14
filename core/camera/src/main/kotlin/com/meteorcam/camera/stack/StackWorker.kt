@@ -148,13 +148,11 @@ internal fun binnedFrameBitmap(
     levelScale: Float = 1f,
     smoothing: AstroSmoothing = AstroSmoothing(),
     temporal: com.meteorcam.session.stack.TemporalMean? = null,
-    extraBin: Int = 1,
 ): Bitmap? {
     if (width < 2 || height < 2 || samples.size < width * height) return null
     val pattern = colorFilter ?: "RGGB"
-    val scale = extraBin.coerceAtLeast(1)
-    val binWidth = width / 2 / scale
-    val binHeight = height / 2 / scale
+    val binWidth = width / 2
+    val binHeight = height / 2
     if (binWidth < 2 || binHeight < 2) return null
     val phase = phaseOf(pattern)
     val master = if (dark != null && dark.size >= width * height) dark else null
@@ -163,26 +161,16 @@ internal fun binnedFrameBitmap(
     val blue = FloatArray(binWidth * binHeight)
     parallelRows(binHeight) { from, to ->
         val quad = FloatArray(3)
-        val inverse = 1f / (scale * scale)
         for (oy in from until to) {
+            val row = oy * 2 * width
+            val nextRow = row + width
             for (ox in 0 until binWidth) {
-                var r = 0f
-                var g = 0f
-                var b = 0f
-                for (dy in 0 until scale) {
-                    val row = (oy * scale + dy) * 2 * width
-                    val nextRow = row + width
-                    for (dx in 0 until scale) {
-                        binnedLinear(samples, row, nextRow, (ox * scale + dx) * 2, blackLevel, quad, phase, master, levelScale)
-                        r += quad[0]
-                        g += quad[1]
-                        b += quad[2]
-                    }
-                }
+                val x = ox * 2
+                binnedLinear(samples, row, nextRow, x, blackLevel, quad, phase, master, levelScale)
                 val index = oy * binWidth + ox
-                red[index] = r * inverse
-                green[index] = g * inverse
-                blue[index] = b * inverse
+                red[index] = quad[0]
+                green[index] = quad[1]
+                blue[index] = quad[2]
             }
         }
     }
