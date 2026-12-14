@@ -1,0 +1,58 @@
+# MeteorCam architecture
+
+This is the first build. It inspects the phone's real Camera2 capabilities, captures RAW frames to DNG, and records a measured repeated-capture report. Stacking, dark frames, timelapse, and meteor detection are not implemented.
+
+## Modules
+
+```
+:app              Jetpack Compose UI. No Camera2 calls.
+:core:camera      Camera2 inspection, preview, RAW/DNG capture, foreground service.
+:core:session     Models, storage, estimates, and report text. No Android imports.
+```
+
+`:app` depends on `:core:camera` and `:core:session`. `:core:camera` depends on `:core:session`. The session module is a plain Kotlin library so storage, budget, interval, and report behavior can be unit tested without a device.
+
+There is no processing module yet. Adding an empty one would only pretend that stacking exists.
+
+## What runs where
+
+- `CapabilityInspector` reads `CameraCharacteristics`, stream maps, and, on API 35+, `CameraDeviceSetup.isSessionConfigurationSupported`. It does not fill in sizes, exposure limits, or ISO limits that the device did not return.
+- `CameraEngine` owns the camera thread, the capture session, and DNG writing. The UI thread never waits on the camera.
+- `CaptureCoordinator` lives on the application object and is the only object the UI calls.
+- `CaptureService` is a camera foreground service with a partial wake lock. It does not own the capture loop. The loop keeps running if the activity's preview surface is destroyed; the engine then uses an off-screen `SurfaceTexture` and records that the session was recreated.
+- `MeteorStore` writes session files by writing a temporary file, syncing it, and renaming it. A failed write deletes the temporary file. A finished DNG is not deleted.
+
+## Session directory
+
+```
+MeteorCam/Sessions/Session_YYYY_MM_DD_NNN/
+  session.json
+  master_stack/          empty in this build
+  timelapse/             empty in this build
+  meteors/candidates/    empty in this build
+  raw/original_0001.dng
+  metadata/frames.json
+  metadata/benchmark.json
+  metadata/benchmark.txt
+```
+
+Device-level reports are `MeteorCam/reports/capability.json` and `capability.txt`. The root is app-specific external storage.
+
+`session.json` is written as `RUNNING` before the first frame and updated after every frame. On the next launch, a session still marked `RUNNING` becomes `INTERRUPTED`. Incomplete `*.tmp` files are removed and named in the session notes. DNG files stay.
+
+## Capture behavior that is easy to misread
+
+- Manual exposure sets AE off and sends both exposure and ISO. Automatic leaves both to AE. Hybrid sends exposure-time priority only when `CONTROL_AE_PRIORITY_MODE` advertises it (API 36). It is not simulated by guessing an ISO.
+- AWB off is listed in the capability report when the camera has it, and it is not offered. This build does not apply a calibrated color matrix.
+- The viewfinder uses auto exposure and reports the exposure and ISO the camera actually applied. Set from view, and Automatic at the start of a capture, copy that meter into the manual capture controls. During a run the viewfinder is a target of the still request, so it updates once per frame.
+- The next still is not submitted until the current DNG write finishes. The measured interval includes that wait. It is not reported as the requested interval.
+- A frame counts as dropped only when capture fails, times out, loses a buffer, or the DNG write fails.
+- High-resolution and maximum-resolution RAW sizes are reported and are not selected. This build uses the largest standard RAW size.
+- Sensor temperature is read only from a capture-result key whose name contains "temperature" and not "color". PowerManager thermal status is labeled as device thermal, not sensor temperature.
+- Before a run starts, disk use is estimated for the process that will actually run. With Keep every RAW off, that is one float stack (width × height × 4) plus the disk reserve. The storage budget does not block that run. With Keep every RAW on, the estimate is every DNG plus the stack, and a timed run is refused when the DNG space exceeds the budget or free disk. Capture does not wait on the stacker: a configurable queue (default 3, range 1–8) holds frames, and a full queue drops that frame from the stack. A matching master dark is subtracted in sensor coordinates before alignment. Nothing is deleted to make room.
+
+## Tests
+
+`:core:session` unit tests cover session names, camera selection, budget limits, interval measurement, plan rejection, report wording, and RAW retention.
+
+`:core:camera` has an instrumented test that compares the capability report with `CameraCharacteristics` on a connected device. It was not run here: `adb devices` listed no phone.

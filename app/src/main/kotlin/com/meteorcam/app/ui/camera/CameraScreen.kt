@@ -1,0 +1,1078 @@
+package com.meteorcam.app.ui.camera
+
+import android.Manifest
+import android.graphics.SurfaceTexture
+import android.view.HapticFeedbackConstants
+import android.view.Surface
+import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meteorcam.camera.capture.CaptureCoordinator
+import com.meteorcam.camera.capture.EnginePhase
+import com.meteorcam.session.analysis.assumedRawBytes
+import com.meteorcam.session.analysis.buildPlan
+import com.meteorcam.session.analysis.captureProgress
+import com.meteorcam.session.analysis.estimateCapture
+import com.meteorcam.session.analysis.focusScale
+import com.meteorcam.session.analysis.formatDuration
+import com.meteorcam.session.analysis.formatFocus
+import com.meteorcam.session.analysis.formatShutter
+import com.meteorcam.session.analysis.isoFollowsScene
+import com.meteorcam.session.analysis.isoScale
+import com.meteorcam.session.analysis.lensSupportsAutoFocus
+import com.meteorcam.session.analysis.lockIso
+import com.meteorcam.session.analysis.lockedCaptureSettings
+import com.meteorcam.session.analysis.lockShutter
+import com.meteorcam.session.analysis.nearestStopIndex
+import com.meteorcam.session.analysis.resolveExposureNs
+import com.meteorcam.session.analysis.shutterFollowsScene
+import com.meteorcam.session.analysis.shutterScale
+import com.meteorcam.session.analysis.toggleIsoAuto
+import com.meteorcam.session.analysis.toggleShutterAuto
+import com.meteorcam.session.analysis.paceAdvice
+import com.meteorcam.session.analysis.sessionSpace
+import com.meteorcam.session.analysis.timelapseGapMs
+import com.meteorcam.session.model.CombinationStatus
+import com.meteorcam.session.model.ExposureMode
+import com.meteorcam.session.model.RunChoice
+import com.meteorcam.session.model.StorageBudget
+import com.meteorcam.session.model.UserSettings
+import com.meteorcam.session.report.formatBytes
+import com.meteorcam.session.stack.selectDark
+
+private enum class Dial { SHUTTER, ISO, FOCUS }
+
+@Composable
+fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
+    val settings by coordinator.settings.collectAsStateWithLifecycle()
+    val report by coordinator.capability.collectAsStateWithLifecycle()
+    val capture by coordinator.capture.collectAsStateWithLifecycle()
+    val note by coordinator.settingsNote.collectAsStateWithLifecycle()
+    val disk by coordinator.diskBytes.collectAsStateWithLifecycle()
+    val measuredFrame by coordinator.frameMeasurement.collectAsStateWithLifecycle()
+    val darks by coordinator.darks.collectAsStateWithLifecycle()
+    val saving by coordinator.saving.collectAsStateWithLifecycle()
+    var granted by remember { mutableStateOf(false) }
+    var dial by remember { mutableStateOf(Dial.SHUTTER) }
+    var paceHeadline by remember { mutableStateOf<String?>(null) }
+    var more by remember { mutableStateOf(false) }
+    var countdown by remember { mutableIntStateOf(0) }
+    var pendingStart by remember { mutableStateOf(false) }
+    var askDark by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        granted = result[Manifest.permission.CAMERA] == true
+    }
+    LaunchedEffect(Unit) {
+        permission.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS))
+    }
+    LaunchedEffect(granted) {
+        if (granted) coordinator.inspect()
+    }
+    LaunchedEffect(countdown) {
+        if (countdown <= 0) return@LaunchedEffect
+        delay(1_000)
+        if (countdown == 1) {
+            countdown = 0
+            pendingStart = true
+        } else {
+            countdown -= 1
+        }
+    }
+    val view = LocalView.current
+    val hostVisible by coordinator.hostVisible.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        view.keepScreenOn = true
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> coordinator.onHostStarted()
+                Lifecycle.Event.ON_STOP -> coordinator.onHostStopped()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            coordinator.onHostStarted()
+        }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            view.keepScreenOn = false
+            coordinator.onHostStopped()
+        }
+    }
+    LaunchedEffect(granted, report, settings.cameraId, capture.phase, hostVisible) {
+        if (hostVisible && granted && report != null && capture.phase != EnginePhase.CAPTURING) {
+            coordinator.startPreview()
+        }
+    }
+
+    val camera = report?.cameras?.firstOrNull { it.cameraId == settings.cameraId && it.error == null }
+    LaunchedEffect(pendingStart) {
+        if (!pendingStart) return@LaunchedEffect
+        pendingStart = false
+        val meter = coordinator.viewMeter.value
+        val plan = buildPlan(lockedCaptureSettings(settings, meter), camera).plan
+        val exposure = plan?.exposureTimeNs
+        val iso = plan?.iso
+        val raw = camera?.selectedRaw
+        val dark = if (settings.stackingEnabled && plan != null && exposure != null && iso != null && raw != null) {
+            selectDark(darks, plan.cameraId, exposure, iso, raw.width, raw.height)
+        } else {
+            null
+        }
+        askDark = settings.stackingEnabled && exposure != null && iso != null && dark == null
+        if (!askDark) coordinator.requestCapture()
+    }
+    val exposureMin = camera?.exposureTimeMinNs
+    val exposureMax = camera?.exposureTimeMaxNs
+    val focusAvailable = lensSupportsAutoFocus(camera?.afModes.orEmpty())
+    val focusAuto = settings.focusAuto && focusAvailable
+    val capturing = capture.phase == EnginePhase.CAPTURING
+    val preview = rememberUpdatedState(camera?.selectedPreview)
+    val orientation = rememberUpdatedState(camera?.sensorOrientationDegrees ?: 0)
+    val facingBack = rememberUpdatedState(camera?.lensFacing != "FRONT")
+    val grantedState = rememberUpdatedState(granted)
+    var held by remember { mutableStateOf<Surface?>(null) }
+
+    fun TextureView.fitPreview() {
+        val size = preview.value ?: return
+        applyPreviewFrame(size.width, size.height, orientation.value, facingBack.value)
+    }
+
+    fun leaveExposureAuto(current: UserSettings, shutter: Long?, iso: Int?): UserSettings {
+        return if (shutter != null) lockShutter(current, shutter) else if (iso != null) lockIso(current, iso) else current
+    }
+
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Color.Black),
+        ) {
+            if (!granted) {
+                Column(
+                    Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Camera permission is required.", color = Color.White)
+                    TextButton(onClick = {
+                        permission.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS))
+                    }) { Text("Grant camera access") }
+                }
+            } else {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context ->
+                        TextureView(context).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    fitPreview()
+                                    val surface = Surface(st)
+                                    held = surface
+                                    coordinator.setPreviewSurface(surface)
+                                    if (grantedState.value) coordinator.startPreview()
+                                    post { fitPreview() }
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                    fitPreview()
+                                }
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    coordinator.setPreviewSurface(null)
+                                    held?.release()
+                                    held = null
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                            }
+                        }
+                    },
+                    update = { texture ->
+                        texture.fitPreview()
+                        if (texture.width == 0) texture.post { texture.fitPreview() }
+                    },
+                )
+            }
+            val captureStatus = when {
+                capturing && settings.stackingEnabled ->
+                    "Stacked ${capture.stackedFrames} · queue ${capture.stackQueued} · ${formatDuration(capture.elapsedMs)}"
+                capturing -> "Saving · ${formatDuration(capture.elapsedMs)}"
+                saving -> "Processing"
+                granted && capture.phase != EnginePhase.PREVIEW -> "Opening the view"
+                else -> capture.message?.takeUnless { it == "Viewfinder running." } ?: note
+            }
+            Column(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .widthIn(max = 260.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (captureStatus != null) {
+                    Text(
+                        text = captureStatus,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                paceHeadline?.let { headline ->
+                    Text(
+                        text = headline,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.4f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                Modifier.align(Alignment.TopStart).padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                report?.cameras?.filter { it.error == null }?.forEach { lens ->
+                    val selected = settings.cameraId == lens.cameraId
+                    Text(
+                        text = if (lens.lensFacing == "FRONT") "Front" else "Rear",
+                        color = if (selected) Color.Black else Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) Color.White else Color.Black.copy(alpha = 0.45f))
+                            .clickable(enabled = !capturing) {
+                                coordinator.updateSettings { current ->
+                                    val limit = lens.minimumFocusDistanceDiopters
+                                    val focus = when {
+                                        limit == null || limit <= 0f -> 0f
+                                        current.focusDiopters < 0f -> 0f
+                                        current.focusDiopters > limit -> limit
+                                        else -> current.focusDiopters
+                                    }
+                                    current.copy(cameraId = lens.cameraId, focusDiopters = focus)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+
+        Controls {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (more) Modifier.weight(1f) else Modifier.wrapContentHeight())
+                .verticalScroll(rememberScrollState())
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val meter by coordinator.viewMeter.collectAsStateWithLifecycle()
+            val throughput by coordinator.throughput.collectAsStateWithLifecycle()
+            val probeMessage by coordinator.probeMessage.collectAsStateWithLifecycle()
+            val probing by coordinator.probing.collectAsStateWithLifecycle()
+            val captureSnapshot = lockedCaptureSettings(settings, meter)
+            val built = buildPlan(captureSnapshot, camera)
+            val measuredBytes = measuredFrame?.takeIf { it.sizeMeasured }?.fileBytes?.takeIf { it > 0 }
+            val frameBytes = measuredBytes
+                ?: camera?.selectedRaw?.let { assumedRawBytes(it.width, it.height) }
+                ?: 0L
+            val estimate = built.plan?.let { plan ->
+                camera?.let {
+                    estimateCapture(it, plan, frameBytes.takeIf { bytes -> bytes > 0 }, measuredFrame?.writeNs?.takeIf { measuredBytes != null })
+                }
+            }
+            val space = built.plan?.let { plan ->
+                sessionSpace(
+                    frameCount = plan.frameCount,
+                    durationMs = plan.durationMs,
+                    pipelineLowerBoundNs = estimate?.lowerBoundIntervalNs,
+                    measuredIntervalNs = measuredFrame?.sensorIntervalNs,
+                    frameBytes = frameBytes,
+                    measuredSize = measuredBytes != null,
+                    budgetBytes = plan.storageBudgetBytes,
+                    usableDiskBytes = disk,
+                    keepAllRaw = settings.keepAllRaw,
+                    untilStop = settings.stackingEnabled && !settings.timelapseEnabled && settings.runChoice == RunChoice.UNTIL_STOP,
+                    bufferFrames = settings.processBufferFrames,
+                    rawWidth = camera?.selectedRaw?.width ?: 0,
+                    rawHeight = camera?.selectedRaw?.height ?: 0,
+                )
+            }
+            val matchedDark = built.plan?.let { plan ->
+                val raw = camera?.selectedRaw
+                val exposure = plan.exposureTimeNs
+                val iso = plan.iso
+                if (raw != null && exposure != null && iso != null) {
+                    selectDark(darks, plan.cameraId, exposure, iso, raw.width, raw.height)
+                } else {
+                    null
+                }
+            }
+            val shutterAuto = shutterFollowsScene(settings)
+            val isoAuto = isoFollowsScene(settings)
+            val shutterNs = if (shutterAuto) {
+                meter?.exposureTimeNs ?: camera?.let { resolveExposureNs(settings.copy(shutterAuto = false, exposureMode = ExposureMode.MANUAL), it) }
+            } else {
+                camera?.let { resolveExposureNs(settings.copy(shutterAuto = false, exposureMode = ExposureMode.MANUAL), it) }
+            }
+            val isoShown = if (isoAuto) meter?.iso ?: settings.iso else settings.iso
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DialColumn("Shutter", shutterNs?.let(::formatShutter) ?: "—", dial == Dial.SHUTTER, shutterAuto) { dial = Dial.SHUTTER }
+                DialColumn("ISO", isoShown.toString(), dial == Dial.ISO, isoAuto) { dial = Dial.ISO }
+                DialColumn(
+                    "Focus",
+                    if (focusAuto) "Auto" else formatFocus(settings.focusDiopters),
+                    dial == Dial.FOCUS,
+                    focusAuto,
+                ) { dial = Dial.FOCUS }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                AutoMark(
+                    on = when (dial) {
+                        Dial.FOCUS -> focusAuto
+                        Dial.SHUTTER -> shutterAuto
+                        Dial.ISO -> isoAuto
+                    },
+                    enabled = !capturing && (dial != Dial.FOCUS || focusAvailable),
+                    onClick = {
+                        when (dial) {
+                            Dial.FOCUS -> if (focusAvailable) {
+                                coordinator.updateSettings(refreshPreview = true) { it.copy(focusAuto = !focusAuto) }
+                            }
+                            Dial.SHUTTER -> coordinator.updateSettings(refreshPreview = true) {
+                                toggleShutterAuto(it, meter)
+                            }
+                            Dial.ISO -> coordinator.updateSettings(refreshPreview = true) {
+                                toggleIsoAuto(it, meter)
+                            }
+                        }
+                    },
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                ActiveRuler(
+                    modifier = Modifier.weight(1f),
+                    dial = dial,
+                    capturing = capturing,
+                    exposureMin = exposureMin,
+                    exposureMax = exposureMax,
+                    shutterReading = shutterNs,
+                    isoShown = isoShown,
+                    isoMin = camera?.isoMin,
+                    isoMax = camera?.isoMax,
+                    focusMax = camera?.minimumFocusDistanceDiopters ?: 0f,
+                    focusDiopters = settings.focusDiopters,
+                    onShutter = { ns ->
+                        coordinator.updateSettings(persist = false, refreshPreview = true) { current ->
+                            leaveExposureAuto(current, shutter = ns, iso = null)
+                        }
+                    },
+                    onIso = { next ->
+                        coordinator.updateSettings(persist = false, refreshPreview = true) { current ->
+                            leaveExposureAuto(current, shutter = null, iso = next)
+                        }
+                    },
+                    onFocus = { diopters ->
+                        coordinator.updateSettings(persist = false, refreshPreview = true) {
+                            it.copy(focusAuto = false, focusDiopters = diopters)
+                        }
+                    },
+                    onFinished = { coordinator.updateSettings(refreshPreview = true) { it } },
+                )
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    RunChoice.QUICK_8 to "8",
+                    RunChoice.MIN_1 to "1m",
+                    RunChoice.MIN_3 to "3m",
+                    RunChoice.MIN_10 to "10m",
+                    RunChoice.MIN_30 to "30m",
+                    RunChoice.MIN_60 to "60m",
+                    RunChoice.UNTIL_STOP to "Until stop",
+                ).forEach { (choice, label) ->
+                    RunPill(
+                        label,
+                        (settings.stackingEnabled || settings.timelapseEnabled) && settings.runChoice == choice,
+                        !capturing && (settings.stackingEnabled || settings.timelapseEnabled),
+                    ) {
+                        coordinator.updateSettings { it.copy(runChoice = choice) }
+                    }
+                }
+            }
+            val blocked = built.reason ?: space?.reason
+            if (blocked != null) {
+                Text(
+                    blocked,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val pace = paceAdvice(
+                measured = throughput,
+                exposureNs = if (shutterAuto) meter?.exposureTimeNs else built.plan?.exposureTimeNs,
+                shutterAuto = shutterAuto,
+                iso = if (isoAuto) meter?.iso else settings.iso,
+                isoAuto = isoAuto,
+                analogIsoMax = camera?.maxAnalogIso,
+                stacking = settings.stackingEnabled,
+                timelapse = settings.timelapseEnabled,
+                intervalSeconds = if (settings.timelapseEnabled) {
+                    val gap = timelapseGapMs(settings.timelapseFps, built.plan?.exposureTimeNs)
+                    ((gap + 999L) / 1000L).toInt()
+                } else {
+                    0
+                },
+                bufferFrames = settings.processBufferFrames,
+                sensorMinFrameNs = camera?.selectedRaw?.minFrameDurationNs,
+            )
+            SideEffect { paceHeadline = pace.headline }
+            val canStart = granted && !capturing && countdown == 0 && space?.allowed != false && built.accepted
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SideControl("Astro", settings.stackingEnabled, !capturing) {
+                    coordinator.updateSettings { it.copy(stackingEnabled = !it.stackingEnabled) }
+                }
+                val runProgress = if (capturing) {
+                    captureProgress(
+                        astro = settings.stackingEnabled || settings.timelapseEnabled,
+                        frameCount = built.plan?.frameCount,
+                        durationMs = built.plan?.durationMs,
+                        captured = capture.captured,
+                        elapsedMs = capture.elapsedMs,
+                    )
+                } else {
+                    null
+                }
+                val shutterLabel = when {
+                    runProgress == null -> "Shutter"
+                    built.plan?.frameCount != null -> "Captured ${capture.captured} of ${built.plan?.frameCount}"
+                    else -> "Capture ${(runProgress * 100f).toInt()} percent"
+                }
+                Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                    if (runProgress != null) {
+                        val arc = MaterialTheme.colorScheme.primary
+                        val trackColor = Color.White.copy(alpha = 0.28f)
+                        Canvas(Modifier.fillMaxSize()) {
+                            val strokeWidth = 3.dp.toPx()
+                            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                            val inset = strokeWidth / 2f
+                            val arcSize = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth)
+                            val origin = Offset(inset, inset)
+                            drawArc(trackColor, startAngle = -90f, sweepAngle = 360f, useCenter = false, topLeft = origin, size = arcSize, style = stroke)
+                            if (runProgress > 0f) {
+                                drawArc(arc, startAngle = -90f, sweepAngle = 360f * runProgress, useCenter = false, topLeft = origin, size = arcSize, style = stroke)
+                            }
+                        }
+                    }
+                Box(
+                    Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .border(
+                            3.dp,
+                            if (countdown > 0) MaterialTheme.colorScheme.primary else Color.White,
+                            CircleShape,
+                        )
+                        .semantics { contentDescription = shutterLabel }
+                        .clickable(enabled = capturing || countdown > 0 || canStart) {
+                            when {
+                                capturing -> coordinator.requestStop()
+                                countdown > 0 -> countdown = 0
+                                settings.shutterDelaySeconds > 0 -> countdown = settings.shutterDelaySeconds
+                                else -> pendingStart = true
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (countdown > 0) {
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                countdown.toString(),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                style = MaterialTheme.typography.headlineMedium,
+                            )
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .size(if (capturing) 26.dp else 56.dp)
+                                .clip(if (capturing) RoundedCornerShape(6.dp) else CircleShape)
+                                .background(if (canStart || capturing) MaterialTheme.colorScheme.primary else Color.DarkGray),
+                        )
+                    }
+                }
+                }
+                GearButton(open = more) { more = !more }
+            }
+            if (more) {
+                val stackLine = when {
+                    settings.timelapseEnabled && settings.stackingEnabled ->
+                        "Stack and timelapse, ${settings.timelapsePlaybackFps} frames play as one second"
+                    settings.timelapseEnabled ->
+                        "Timelapse, ${settings.timelapsePlaybackFps} frames play as one second"
+                    !settings.stackingEnabled ->
+                        "Single JPEG"
+                    settings.keepAllRaw ->
+                        "Keeps every DNG · ${space?.bytesRequested?.let(::formatBytes) ?: "size unknown"}"
+                    else ->
+                        "One stack ${space?.bytesRequested?.let(::formatBytes) ?: ""}".trim()
+                }
+                Text(stackLine, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (!settings.stackingEnabled) {
+                        "Astro is off, so this shutter saves one JPEG."
+                    } else if (matchedDark != null) {
+                        "Dark ${matchedDark.id} matches this shutter and ISO."
+                    } else {
+                        "No matching dark. The shutter asks before a stack."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Timer", style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Off", 3 to "3s", 5 to "5s", 10 to "10s").forEach { (seconds, label) ->
+                        RunPill(label, settings.shutterDelaySeconds == seconds, !capturing && countdown == 0) {
+                            coordinator.updateSettings { it.copy(shutterDelaySeconds = seconds) }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Shutter sound", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = settings.captureSoundEnabled,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(captureSoundEnabled = checked) } },
+                        enabled = !capturing,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Problem sound", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = settings.problemSoundEnabled,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(problemSoundEnabled = checked) } },
+                        enabled = !capturing,
+                    )
+                }
+                Text(
+                    "The shutter tone plays when a run finishes. The problem tone is different, and a notification appears, when a frame fails or a session was interrupted.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Timelapse", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = settings.timelapseEnabled,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(timelapseEnabled = checked) } },
+                        enabled = !capturing,
+                    )
+                }
+                if (settings.timelapseEnabled) {
+                    Text("Playback", style = MaterialTheme.typography.bodyMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1, 2, 5, 10, 24).forEach { fps ->
+                            RunPill("$fps", settings.timelapsePlaybackFps == fps, !capturing) {
+                                coordinator.updateSettings { it.copy(timelapsePlaybackFps = fps) }
+                            }
+                        }
+                    }
+                    Text(
+                        "${settings.timelapsePlaybackFps} captured frames play as one second. Every shutter frame is used.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text("Capture pace", style = MaterialTheme.typography.bodyMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Max", 1 to "1", 2 to "2", 4 to "4").forEach { (fps, label) ->
+                            RunPill(label, settings.timelapseFps == fps, !capturing) {
+                                coordinator.updateSettings { it.copy(timelapseFps = fps) }
+                            }
+                        }
+                    }
+                    val exposureNs = built.plan?.exposureTimeNs
+                    val slower = settings.timelapseFps > 0 && exposureNs != null &&
+                        exposureNs > 1_000_000_000L / settings.timelapseFps
+                    Text(
+                        if (slower) {
+                            "This shutter is ${formatShutter(exposureNs)}. Frames arrive as fast as the shutter allows, which is slower than ${settings.timelapseFps} each second. The length buttons above set how long it runs."
+                        } else {
+                            "Max follows the shutter. 1, 2, or 4 limits how many frames are taken each second."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Keep every RAW")
+                    Switch(
+                        checked = settings.keepAllRaw && settings.stackingEnabled,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(keepAllRaw = checked) } },
+                        enabled = !capturing && settings.stackingEnabled,
+                    )
+                }
+                Text("Processing buffer", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1, 2, 3, 6, 8).forEach { frames ->
+                        FilterChip(
+                            selected = settings.processBufferFrames == frames,
+                            onClick = { coordinator.updateSettings { it.copy(processBufferFrames = frames) } },
+                            enabled = !capturing,
+                            label = { Text("$frames") },
+                        )
+                    }
+                }
+                val jpegEnabled = camera?.rawJpegCombination?.status != CombinationStatus.UNSUPPORTED
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Also save JPEG")
+                    Switch(
+                        checked = settings.saveJpeg && jpegEnabled,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(saveJpeg = checked) } },
+                        enabled = jpegEnabled && !capturing,
+                    )
+                }
+                val awb = camera?.awbModes?.filter { it != "OFF" || camera.awbOffOffered }.orEmpty()
+                if (awb.isNotEmpty()) {
+                    Text("White balance", style = MaterialTheme.typography.labelLarge)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        awb.forEach { mode ->
+                            FilterChip(
+                                selected = settings.awbMode == mode,
+                                onClick = {
+                                    coordinator.updateSettings(refreshPreview = true) { it.copy(awbMode = mode) }
+                                },
+                                enabled = !capturing,
+                                label = { Text(mode) },
+                            )
+                        }
+                    }
+                }
+                Text("Storage budget", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        StorageBudget.PREFERRED_BYTES to "500 MB",
+                        StorageBudget.DEFAULT_BUDGET_BYTES to "1 GB",
+                        2_000_000_000L to "2 GB",
+                        4_000_000_000L to "4 GB",
+                    ).forEach { (bytes, label) ->
+                        FilterChip(
+                            selected = settings.storageBudgetBytes == bytes,
+                            onClick = { coordinator.updateSettings { it.copy(storageBudgetBytes = bytes) } },
+                            enabled = !capturing,
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text("Usable disk ${disk?.let(::formatBytes) ?: "not read"}", style = MaterialTheme.typography.bodySmall)
+                space?.notes?.take(2)?.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                Text("Phone benchmark", style = MaterialTheme.typography.labelLarge)
+                if (probeMessage != null) {
+                    Text(probeMessage ?: "", style = MaterialTheme.typography.bodySmall)
+                }
+                pace.detail.forEach { line ->
+                    Text(line, style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(
+                    onClick = { coordinator.runPhoneBenchmark() },
+                    enabled = !capturing && !probing,
+                ) {
+                    Text(if (probing) "Measuring…" else if (throughput == null) "Benchmark this phone" else "Run benchmark again")
+                }
+                TextButton(onClick = onOpenReport) { Text("Capability report") }
+            }
+        }
+        }
+    }
+    if (askDark) {
+        AlertDialog(
+            onDismissRequest = { askDark = false },
+            title = { Text("Create a dark first?") },
+            text = {
+                Text(
+                    "Astro stacking is on and no master dark matches this shutter and ISO. " +
+                        "Cover the lens, then capture a dark. Later frames subtract that dark before they are aligned and averaged.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        askDark = false
+                        coordinator.requestDarkCapture(16)
+                    },
+                ) { Text("16-frame dark") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { askDark = false }) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            askDark = false
+                            coordinator.requestCapture()
+                        },
+                    ) { Text("Continue") }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ColumnScope.Controls(content: @Composable ColumnScope.() -> Unit) {
+    content()
+}
+
+@Composable
+private fun ActiveRuler(
+    dial: Dial,
+    capturing: Boolean,
+    exposureMin: Long?,
+    exposureMax: Long?,
+    shutterReading: Long?,
+    isoShown: Int,
+    isoMin: Int?,
+    isoMax: Int?,
+    focusMax: Float,
+    focusDiopters: Float,
+    onShutter: (Long) -> Unit,
+    onIso: (Int) -> Unit,
+    onFocus: (Float) -> Unit,
+    onFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    when (dial) {
+        Dial.SHUTTER -> {
+            val scale = remember(exposureMin, exposureMax) {
+                if (exposureMin != null && exposureMax != null && exposureMax > exposureMin) {
+                    shutterScale(exposureMin, exposureMax)
+                } else {
+                    null
+                }
+            }
+            val stops = scale?.nanos ?: longArrayOf()
+            val index = if (stops.isNotEmpty() && shutterReading != null) nearestStopIndex(stops, shutterReading) else 0
+            RulerRow(
+                modifier = modifier,
+                label = "shutter",
+                valueText = shutterReading?.let(::formatShutter) ?: "—",
+                enabled = !capturing && stops.size > 1,
+                index = index,
+                count = stops.size,
+                major = scale?.major ?: booleanArrayOf(),
+                labels = scale?.labels ?: emptyArray(),
+                windowStops = 16f,
+                onStep = { delta ->
+                    if (stops.isEmpty()) return@RulerRow
+                    val next = (index + delta).coerceIn(0, stops.lastIndex)
+                    if (next == index) return@RulerRow
+                    feedback(view, scale?.major.isMajorAt(next))
+                    onShutter(stops[next])
+                },
+                onIndex = { next ->
+                    if (next == index || stops.isEmpty()) return@RulerRow
+                    feedback(view, crossedMajor(scale?.major, index, next))
+                    onShutter(stops[next])
+                },
+                onFinished = onFinished,
+            )
+        }
+        Dial.ISO -> {
+            val scale = remember(isoMin, isoMax) {
+                if (isoMin != null && isoMax != null && isoMax > isoMin) isoScale(isoMin, isoMax) else null
+            }
+            val stops = scale?.values ?: intArrayOf()
+            val index = if (stops.isNotEmpty()) nearestStopIndex(stops, isoShown) else 0
+            RulerRow(
+                modifier = modifier,
+                label = "ISO",
+                valueText = isoShown.toString(),
+                enabled = !capturing && stops.size > 1,
+                index = index,
+                count = stops.size,
+                major = scale?.major ?: booleanArrayOf(),
+                labels = scale?.labels ?: emptyArray(),
+                windowStops = 14f,
+                onStep = { delta ->
+                    if (stops.isEmpty()) return@RulerRow
+                    val next = (index + delta).coerceIn(0, stops.lastIndex)
+                    if (next == index) return@RulerRow
+                    feedback(view, scale?.major.isMajorAt(next))
+                    onIso(stops[next])
+                },
+                onIndex = { next ->
+                    if (next == index || stops.isEmpty()) return@RulerRow
+                    feedback(view, crossedMajor(scale?.major, index, next))
+                    onIso(stops[next])
+                },
+                onFinished = onFinished,
+            )
+        }
+        Dial.FOCUS -> {
+            val scale = remember(focusMax) { focusScale(focusMax) }
+            val stops = scale.diopters
+            val index = nearestStopIndex(stops, focusDiopters)
+            RulerRow(
+                modifier = modifier,
+                label = "focus",
+                valueText = formatFocus(focusDiopters),
+                enabled = !capturing && focusMax > 0f && stops.size > 1,
+                index = index,
+                count = stops.size,
+                major = scale.major,
+                labels = scale.labels,
+                windowStops = 28f,
+                onStep = { delta ->
+                    val next = (index + delta).coerceIn(0, stops.lastIndex)
+                    if (next == index) return@RulerRow
+                    feedback(view, scale.major.isMajorAt(next))
+                    onFocus(stops[next])
+                },
+                onIndex = { next ->
+                    if (next == index) return@RulerRow
+                    feedback(view, crossedMajor(scale.major, index, next))
+                    onFocus(stops[next])
+                },
+                onFinished = onFinished,
+            )
+        }
+    }
+}
+
+private fun feedback(view: android.view.View, major: Boolean) {
+    val kind = if (major) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK
+    view.performHapticFeedback(kind)
+}
+
+private fun BooleanArray?.isMajorAt(index: Int): Boolean = this != null && index in indices && this[index]
+
+private fun crossedMajor(major: BooleanArray?, from: Int, to: Int): Boolean {
+    if (major == null) return false
+    val start = minOf(from, to)
+    val end = maxOf(from, to)
+    for (mark in start..end) {
+        if (mark in major.indices && major[mark]) return true
+    }
+    return false
+}
+
+@Composable
+private fun RulerRow(
+    label: String,
+    valueText: String,
+    enabled: Boolean,
+    index: Int,
+    count: Int,
+    major: BooleanArray,
+    labels: Array<String>,
+    windowStops: Float,
+    onStep: (Int) -> Unit,
+    onIndex: (Int) -> Unit,
+    onFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        StepButton("−", "Decrease $label", enabled) {
+            onStep(-1)
+            onFinished()
+        }
+        ValueRuler(
+            index = index,
+            count = count.coerceAtLeast(1),
+            major = major,
+            labels = labels,
+            valueText = valueText,
+            description = "$label ruler",
+            enabled = enabled,
+            windowStops = windowStops,
+            onIndex = onIndex,
+            onFinished = onFinished,
+            modifier = Modifier.weight(1f),
+        )
+        StepButton("+", "Increase $label", enabled) {
+            onStep(1)
+            onFinished()
+        }
+    }
+}
+
+@Composable
+private fun GearButton(open: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val ink = if (open) scheme.onPrimary else scheme.onSurface
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(if (open) scheme.primary else scheme.surfaceVariant)
+            .semantics { contentDescription = if (open) "Close settings" else "Settings" }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val outer = size.minDimension * 0.42f
+            val hole = size.minDimension * 0.16f
+            drawCircle(ink, radius = outer, center = center, style = Stroke(width = size.minDimension * 0.14f))
+            drawCircle(ink, radius = hole, center = center, style = Stroke(width = size.minDimension * 0.08f))
+            repeat(8) { tooth ->
+                val angle = Math.toRadians(tooth * 45.0 - 90.0)
+                val cos = kotlin.math.cos(angle).toFloat()
+                val sin = kotlin.math.sin(angle).toFloat()
+                drawLine(
+                    ink,
+                    start = Offset(center.x + cos * outer * 0.78f, center.y + sin * outer * 0.78f),
+                    end = Offset(center.x + cos * size.minDimension * 0.5f, center.y + sin * size.minDimension * 0.5f),
+                    strokeWidth = size.minDimension * 0.12f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideControl(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        text = label,
+        color = if (on) scheme.onPrimary else scheme.onSurface,
+        style = MaterialTheme.typography.labelLarge,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .widthIn(min = 76.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (on) scheme.primary else scheme.surfaceVariant)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    )
+}
+
+@Composable
+private fun RowScope.DialColumn(label: String, value: String, selected: Boolean, auto: Boolean, onSelect: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .weight(1f)
+            .clickable(onClick = onSelect)
+            .padding(vertical = 1.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) scheme.primary else scheme.onSurfaceVariant,
+            )
+            if (auto) {
+                Text("A", style = MaterialTheme.typography.labelSmall, color = scheme.primary)
+            }
+        }
+        Text(
+            value,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) scheme.onSurface else scheme.onSurface.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun RunPill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        text = label,
+        color = if (selected) scheme.onPrimary else scheme.onSurface,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) scheme.primary else scheme.surfaceVariant)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}

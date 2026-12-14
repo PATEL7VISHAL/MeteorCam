@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.MeteorCam" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#07090D</item>
+        <item name="android:navigationBarColor">#07090D</item>
+        <item name="android:windowBackground">#07090D</item>
+    </style>
+</resources>

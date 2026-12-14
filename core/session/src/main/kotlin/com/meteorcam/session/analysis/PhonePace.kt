@@ -1,0 +1,134 @@
+package com.meteorcam.session.analysis
+
+import com.meteorcam.session.model.PhoneThroughput
+import java.util.Locale
+import kotlin.math.max
+
+data class PaceAdvice(
+    /** True when the current shutter, ISO, or pace is outside a comfortable range. Capture is still allowed. */
+    val caution: Boolean,
+    /** One or two sentences for the shutter row. Null when nothing needs to be said there. */
+    val headline: String?,
+    /** Longer lines for the options panel, including the measured rates. */
+    val detail: List<String>,
+)
+
+/**
+ * Compares the current shutter with a phone benchmark and with the sensor's advertised limits.
+ * A missing benchmark does not block capture.
+ */
+fun paceAdvice(
+    measured: PhoneThroughput?,
+    exposureNs: Long?,
+    shutterAuto: Boolean,
+    iso: Int?,
+    isoAuto: Boolean,
+    analogIsoMax: Int?,
+    stacking: Boolean,
+    timelapse: Boolean,
+    intervalSeconds: Int,
+    bufferFrames: Int,
+    sensorMinFrameNs: Long?,
+): PaceAdvice {
+    val cautions = mutableListOf<String>()
+    val detail = mutableListOf<String>()
+    if (measured == null) {
+        detail += "This phone has not been timed. Capture does not wait for that test."
+    } else {
+        detail += rateLine(measured)
+        measured.notes.forEach { detail += it }
+        val last = measured.lastCaptureIntervalNs
+        if (last != null && last > 0L) {
+            detail += "The last capture spaced frames about every ${formatPace(last)}."
+        }
+    }
+    val minFrame = sensorMinFrameNs?.takeIf { it > 0L }
+    if (!shutterAuto && exposureNs != null && minFrame != null && exposureNs < minFrame) {
+        cautions += "This shutter is shorter than the sensor's minimum frame time of ${formatShutter(minFrame)}, so frames cannot repeat that quickly."
+    }
+    if (iso != null && analogIsoMax != null && iso > analogIsoMax) {
+        val where = if (isoAuto) "The meter is at ISO $iso" else "ISO $iso is"
+        cautions += "$where above this sensor's analog limit of $analogIsoMax. The extra gain is digital and noisier."
+    }
+    val processNs = processNanos(measured, stacking, timelapse)
+    if (processNs != null && processNs > 0L && (stacking || timelapse)) {
+        val intervalNs = if (timelapse) intervalSeconds.coerceAtLeast(0) * 1_000_000_000L else 0L
+        val gapNs = when {
+            exposureNs != null -> max(exposureNs, minFrame ?: exposureNs) + intervalNs
+            minFrame != null -> minFrame + intervalNs
+            else -> null
+        }
+        if (gapNs != null && processNs > gapNs) {
+            val needed = (processNs - intervalNs).coerceAtLeast(minFrame ?: 1L)
+            val what = when {
+                stacking && timelapse -> "Stacking and the timelapse together take"
+                timelapse -> "The timelapse takes"
+                else -> "Stacking takes"
+            }
+            val pace = if (shutterAuto && exposureNs == null) {
+                "the fastest shutter this sensor allows repeats about every ${formatPace(gapNs)}"
+            } else if (shutterAuto) {
+                "the meter is repeating about every ${formatPace(gapNs)}"
+            } else {
+                "this shutter repeats about every ${formatPace(gapNs)}"
+            }
+            cautions += "$what about ${formatPace(processNs)} per frame, and $pace. " +
+                "The buffer holds $bufferFrames frames, then later frames are left out. " +
+                "A shutter of at least ${formatShutter(needed)} gives processing time to keep up."
+        }
+    }
+    if (cautions.isEmpty() && measured != null) {
+        detail += "These rates are a guide for the shutter. They do not start or stop a capture."
+    }
+    return PaceAdvice(
+        caution = cautions.isNotEmpty(),
+        headline = cautions.firstOrNull(),
+        detail = cautions + detail,
+    )
+}
+
+private fun processNanos(measured: PhoneThroughput?, stacking: Boolean, timelapse: Boolean): Long? {
+    if (measured == null) return null
+    val stack = if (!stacking) {
+        0L
+    } else if (measured.alignFrameNs > 0L) {
+        measured.alignFrameNs
+    } else {
+        measured.stackFrameNs
+    }
+    val video = if (timelapse) measured.timelapseFrameNs else 0L
+    // Stack alignment and the timelapse grade run at the same time, so the frame waits for the slower one.
+    val total = maxOf(stack, video)
+    return total.takeIf { it > 0L }
+}
+
+private fun rateLine(measured: PhoneThroughput): String {
+    val stack = if (measured.alignFrameNs > 0L) measured.alignFrameNs else measured.stackFrameNs
+    val parts = mutableListOf<String>()
+    if (stack > 0L) parts += "Stack ${perSecond(stack)}"
+    if (measured.timelapseFrameNs > 0L) {
+        val encoded = if (measured.encodeIncluded) "with encode" else "grade only"
+        parts += "Timelapse ${perSecond(measured.timelapseFrameNs)} ($encoded)"
+    }
+    if (measured.minFrameDurationNs > 0L) {
+        parts += "Sensor repeats every ${formatPace(measured.minFrameDurationNs)}"
+    }
+    return parts.joinToString(" · ").ifEmpty { "The benchmark did not produce a rate." }
+}
+
+private fun perSecond(nanos: Long): String {
+    val rate = 1_000_000_000.0 / nanos
+    return if (rate >= 10.0) {
+        String.format(Locale.US, "%.0f frames/s", rate)
+    } else {
+        String.format(Locale.US, "%.1f frames/s", rate)
+    }
+}
+
+private fun formatPace(nanos: Long): String {
+    if (nanos < 1_000_000_000L) {
+        val ms = nanos / 1_000_000.0
+        return if (ms >= 10.0) "${ms.toInt()} ms" else String.format(Locale.US, "%.1f ms", ms)
+    }
+    return formatShutter(nanos)
+}
