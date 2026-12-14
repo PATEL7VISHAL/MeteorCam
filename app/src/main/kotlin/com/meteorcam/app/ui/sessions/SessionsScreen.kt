@@ -58,6 +58,35 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 
+internal fun formatAgo(elapsedMs: Long): String {
+    val s = (elapsedMs / 1000L).coerceAtLeast(0L)
+    return when {
+        s < 60 -> "${s}s ago"
+        s < 3600 -> "${s / 60}m ${s % 60}s ago"
+        s < 86_400 -> "${s / 3600}h ${(s % 3600) / 60}m ago"
+        else -> "${s / 86_400}d ${(s % 86_400) / 3600}h ago"
+    }
+}
+
+/** Ticks every second while the age is under two minutes, then every 30 seconds. */
+@Composable
+private fun AgoText(startedAtEpochMs: Long) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAtEpochMs) {
+        while (true) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(if (now - startedAtEpochMs < 120_000L) 1_000L else 30_000L)
+        }
+    }
+    val clock = java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm")
+        .format(Instant.ofEpochMilli(startedAtEpochMs).atZone(java.time.ZoneId.systemDefault()))
+    Text(
+        "Captured ${formatAgo(now - startedAtEpochMs)} · $clock",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 @Composable
 fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
     val sessions by coordinator.sessions.collectAsStateWithLifecycle()
@@ -141,11 +170,7 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
                                 "${session.manifest.capturedFrames} frames · ${session.manifest.status}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            Text(
-                                Instant.ofEpochMilli(session.manifest.startedAtEpochMs).toString(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            AgoText(session.manifest.startedAtEpochMs)
                             val gallery = coordinator.sessionGalleryLocation(id)
                             Text(
                                 gallery ?: if (session.rawFileCount == 0) {

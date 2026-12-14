@@ -110,5 +110,10 @@ fun SettingsScreen(coordinator: CaptureCoordinator, onOpenProcessing: () -> Unit
             style = MaterialTheme.typography.bodySmall,
         )
         Button(onClick = onOpenProcessing) { Text("Processing notes") }
+        Text(
+            "MeteorCam ${com.meteorcam.app.BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
