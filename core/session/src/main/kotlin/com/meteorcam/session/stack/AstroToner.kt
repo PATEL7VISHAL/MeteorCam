@@ -155,7 +155,9 @@ fun astroGrade(
 
     val scratch = FloatArray(size)
     // Sky grain is smoothed harder than stars: the wide copy is mixed in only where the signal is near the noise.
-    val wide = luma.copyOf()
+    // Stars are clipped out of the sky copy so their light cannot spread into a square halo around them.
+    val wideCeiling = 4f * sigmaUsed
+    val wide = FloatArray(size) { min(luma[it], wideCeiling) }
     val raw = luma.copyOf()
     boxBlur(luma, scratch, width, height)
     blurScaled(wide, width, height, if (crisp) 2 else WIDE_FACTOR, WIDE_PASSES)
