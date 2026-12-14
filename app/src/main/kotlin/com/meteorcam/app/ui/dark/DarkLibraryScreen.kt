@@ -43,7 +43,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
         )
         Text(
             "Current controls: ISO ${settings.iso}, exposure ${settings.exposurePreset}. " +
-                "Automatic exposure copies the viewfinder meter when the dark starts.",
+                "Automatic shutter or ISO uses the values of your last light capture, because a covered lens would change the meter.",
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

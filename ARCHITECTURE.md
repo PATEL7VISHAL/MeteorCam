@@ -62,3 +62,9 @@ Device-level reports are `MeteorCam/reports/capability.json` and `capability.txt
 The capability report lists one `CameraCapability` per selectable lens. The key in `cameraId` is `"<camera>"` for the main lens, `"<camera>#<physical id>"` for another physical lens of a logical multi-camera (ultrawide, telephoto), and `"<camera>#x2"` for a 2x center crop of the main lens. `openCameraId(key)` gives the real camera to open. Physical lenses set `OutputConfiguration.setPhysicalCameraId`, and the DNG uses the physical characteristics and result. The 2x crop uses the viewfinder zoom ratio and a centered, Bayer-aligned crop of the full RAW (`cropRectFor`) for stacking and timelapse. DNGs stay full-frame.
 
 Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes an exact match first. A crop lens with no exact dark falls back to the base lens's full-frame dark, cropped to the same center.
+
+## Presets, dark flow and release build
+
+- Quick presets (`QuickPresets.kt`) are generated from the camera limits into `presets.json`; user presets are kept on regeneration.
+- The camera screen checks for a matching dark when the shutter is pressed, before any countdown. Choosing a dark locks shutter and ISO. The Dark tab uses the last light capture's values when shutter or ISO is automatic.
+- `assembleRelease` is minified and signed with the debug key for local installs. Use a real keystore to publish.

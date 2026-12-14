@@ -19,7 +19,11 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Local installs only: signs with the debug key so no keystore is needed. Use a real keystore to publish.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {

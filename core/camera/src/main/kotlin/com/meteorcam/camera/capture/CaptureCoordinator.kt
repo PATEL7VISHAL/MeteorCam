@@ -14,6 +14,8 @@ import com.meteorcam.session.analysis.buildPlan
 import com.meteorcam.session.analysis.formatDuration
 import com.meteorcam.session.analysis.isoFollowsScene
 import com.meteorcam.session.analysis.sessionSpace
+import com.meteorcam.session.analysis.lockIso
+import com.meteorcam.session.analysis.lockShutter
 import com.meteorcam.session.analysis.lockedCaptureSettings
 import com.meteorcam.session.analysis.shutterFollowsScene
 import com.meteorcam.session.analysis.snapSettings
@@ -422,9 +424,14 @@ class CaptureCoordinator(private val context: Context) {
                 return
             }
         }
+        val exposure = plan?.exposureTimeNs
+        val planIso = plan?.iso
+        if (exposure != null && planIso != null) _lastLight.value = exposure to planIso
         pending.set(PendingCapture(camera, settings, darkFrameCount = null))
         context.startForegroundService(Intent(context, CaptureService::class.java))
     }
+
+    private val _lastLight = MutableStateFlow<Pair<Long, Int>?>(null)
 
     fun requestDarkCapture(frameCount: Int) {
         if (_capture.value.phase == EnginePhase.CAPTURING || pending.get() != null) return
@@ -440,7 +447,20 @@ class CaptureCoordinator(private val context: Context) {
             _capture.value = _capture.value.copy(message = "The viewfinder has not metered the scene yet.")
             return
         }
-        val settings = lockedCaptureSettings(live, meter)
+        // A covered lens drives the meter to a different shutter and ISO, so auto values come from the last light capture.
+        val last = _lastLight.value
+        var base = live
+        if (needsMeter) {
+            if (last == null) {
+                _capture.value = _capture.value.copy(
+                    message = "Set a manual shutter and ISO, or take one light capture first, so the dark matches it.",
+                )
+                return
+            }
+            if (shutterFollowsScene(base)) base = lockShutter(base, last.first)
+            if (isoFollowsScene(base)) base = lockIso(base, last.second)
+        }
+        val settings = lockedCaptureSettings(base, meter)
         val built = buildPlan(settings, camera)
         val plan = built.plan
         val exposure = plan?.exposureTimeNs

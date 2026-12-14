@@ -1238,7 +1238,9 @@ private fun PresetButton(
             modifier = Modifier.heightIn(max = 440.dp),
         ) {
             androidx.compose.material3.DropdownMenuItem(
-                text = { Text("+ Save current as preset", color = scheme.primary) },
+                modifier = Modifier.heightIn(min = 36.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                text = { Text("+ Save current", color = scheme.primary) },
                 onClick = {
                     open = false
                     onSave()
@@ -1256,27 +1258,36 @@ private fun PresetButton(
                     title,
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 )
                 items.forEach { preset ->
                     val active = isActive(preset)
                     val focus = if (preset.focusAuto && lensSupportsAutoFocus(camera?.afModes.orEmpty())) "AF" else "∞"
                     androidx.compose.material3.DropdownMenuItem(
+                        modifier = Modifier.heightIn(min = 36.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         text = {
-                            Column {
+                            Row(
+                                Modifier.widthIn(min = 290.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 Text(
                                     preset.name,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (active) scheme.primary else scheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Text(
-                                    if (group == GROUP_MANUAL) "$focus focus" else "${formatShutter(preset.shutterNs)} · ISO ${preset.iso} · $focus — ${preset.note}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                )
+                                if (group != GROUP_MANUAL) {
+                                    Text(
+                                        "${formatShutter(preset.shutterNs)} · ${preset.iso} · $focus",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         },
                         trailingIcon = if (group == GROUP_CUSTOM) {

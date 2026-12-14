@@ -44,11 +44,11 @@ fun paceAdvice(
     }
     val minFrame = sensorMinFrameNs?.takeIf { it > 0L }
     if (!shutterAuto && exposureNs != null && minFrame != null && exposureNs < minFrame) {
-        cautions += "This shutter is shorter than the sensor's minimum frame time of ${formatShutter(minFrame)}, so frames cannot repeat that quickly."
+        cautions += "This shutter is shorter than the sensor's minimum frame time of ${formatShutter(minFrame)}, so frames cannot repeat that quickly. Note only: capture still runs."
     }
     if (iso != null && analogIsoMax != null && iso > analogIsoMax) {
         val where = if (isoAuto) "The meter is at ISO $iso" else "ISO $iso is"
-        cautions += "$where above this sensor's analog limit of $analogIsoMax. The extra gain is digital and noisier."
+        cautions += "$where above this sensor's analog limit of $analogIsoMax. Note only: capture still runs, and the extra gain is digital and a little noisier."
     }
     val processNs = processNanos(measured, stacking, timelapse)
     if (processNs != null && processNs > 0L && (stacking || timelapse)) {
