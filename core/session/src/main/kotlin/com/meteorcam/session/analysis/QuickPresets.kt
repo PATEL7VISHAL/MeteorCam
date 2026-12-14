@@ -15,7 +15,13 @@ data class QuickPreset(
     /** 0 is infinity. Used when [focusAuto] is off or the lens has no autofocus. */
     val focusDiopters: Float = 0f,
     val focusAuto: Boolean = false,
+    /** "scene" and "manual" are generated for the phone. "custom" is saved by the user. */
+    val group: String = GROUP_SCENE,
 )
+
+const val GROUP_SCENE = "scene"
+const val GROUP_MANUAL = "manual"
+const val GROUP_CUSTOM = "custom"
 
 private data class Recipe(
     val id: String,
@@ -40,11 +46,31 @@ private val RECIPES = listOf(
     Recipe("quick_test", "Quick test", "Fast 1 s check of framing and focus", 1.0, 0.5, autoFocus = true),
 )
 
+/** Shutter and ISO pairs with infinity focus. Smaller shutters get more ISO. */
+private val MANUAL_GRID = listOf(
+    0.25 to 400, 0.5 to 400, 1.0 to 400, 2.0 to 400,
+    0.25 to 800, 0.5 to 800, 1.0 to 800,
+    0.25 to 1600, 0.5 to 1600, 1.0 to 1600,
+    0.1 to 3200, 0.25 to 3200,
+)
+
 /** Builds the starter list from what this camera can do. Values stay inside its shutter and ISO limits. */
 fun generateQuickPresets(camera: CameraCapability): List<QuickPreset> {
     val analog = camera.maxAnalogIso
         ?: camera.isoMax?.let { minOf(it, 1600) }
         ?: 800
+    val manual = MANUAL_GRID.map { (seconds, iso) ->
+        val ns = clampShutter((seconds * 1_000_000_000.0).toLong(), camera)
+        val clamped = clampIso(iso, camera)
+        QuickPreset(
+            id = "manual_${seconds}_$iso",
+            name = "${formatShutter(ns)} · ISO $clamped",
+            note = "Infinity focus",
+            shutterNs = ns,
+            iso = clamped,
+            group = GROUP_MANUAL,
+        )
+    }.distinctBy { it.shutterNs to it.iso }
     return RECIPES.map { recipe ->
         QuickPreset(
             id = recipe.id,
@@ -54,7 +80,14 @@ fun generateQuickPresets(camera: CameraCapability): List<QuickPreset> {
             iso = clampIso((analog * recipe.isoShare).toInt(), camera),
             focusAuto = recipe.autoFocus,
         )
-    }
+    } + manual
+}
+
+/** Keeps the user's own presets and swaps in a fresh generated set when the generated ids changed. */
+fun mergeQuickPresets(stored: List<QuickPreset>, generated: List<QuickPreset>): List<QuickPreset> {
+    val own = stored.filter { it.group == GROUP_CUSTOM }
+    val oldIds = stored.filter { it.group != GROUP_CUSTOM }.map { it.id }
+    return if (oldIds == generated.map { it.id }) stored else own + generated
 }
 
 private fun clampShutter(ns: Long, camera: CameraCapability): Long {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -79,6 +80,8 @@ import com.meteorcam.session.analysis.isoFollowsScene
 import com.meteorcam.session.analysis.isoScale
 import com.meteorcam.session.analysis.lensSupportsAutoFocus
 import com.meteorcam.session.analysis.lockIso
+import com.meteorcam.session.analysis.GROUP_CUSTOM
+import com.meteorcam.session.analysis.GROUP_MANUAL
 import com.meteorcam.session.analysis.QuickPreset
 import com.meteorcam.session.analysis.applyQuickPreset
 import com.meteorcam.session.analysis.matchesQuickPreset
@@ -120,7 +123,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     var more by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var pendingStart by remember { mutableStateOf(false) }
-    var askDark by remember { mutableStateOf(false) }
+    var askDark by remember { mutableStateOf<Pair<Long, Int>?>(null) }
+    var darkNext by remember { mutableStateOf(false) }
+    var savePresetOpen by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         granted = result[Manifest.permission.CAMERA] == true
     }
@@ -172,18 +177,26 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     LaunchedEffect(pendingStart) {
         if (!pendingStart) return@LaunchedEffect
         pendingStart = false
-        val meter = coordinator.viewMeter.value
-        val plan = buildPlan(lockedCaptureSettings(settings, meter), camera).plan
-        val exposure = plan?.exposureTimeNs
-        val iso = plan?.iso
-        val raw = camera?.selectedRaw
-        val dark = if (settings.stackingEnabled && plan != null && exposure != null && iso != null && raw != null) {
-            camera?.let { resolveDark(darks, plan.cameraId, it.cropFactor, it.cropBaseKey, raw.width, raw.height, exposure, iso) }
+        if (darkNext) {
+            darkNext = false
+            coordinator.requestDarkCapture(16)
         } else {
-            null
+            coordinator.requestCapture()
         }
-        askDark = settings.stackingEnabled && exposure != null && iso != null && dark == null
-        if (!askDark) coordinator.requestCapture()
+    }
+    // The dark check runs when the shutter is pressed, before any countdown, and returns the shutter and ISO it checked.
+    fun missingDark(): Pair<Long, Int>? {
+        if (!settings.stackingEnabled) return null
+        val meter = coordinator.viewMeter.value
+        val plan = buildPlan(lockedCaptureSettings(settings, meter), camera).plan ?: return null
+        val exposure = plan.exposureTimeNs ?: return null
+        val iso = plan.iso ?: return null
+        val raw = camera?.selectedRaw ?: return null
+        val found = camera.let { resolveDark(darks, plan.cameraId, it.cropFactor, it.cropBaseKey, raw.width, raw.height, exposure, iso) }
+        return if (found == null) exposure to iso else null
+    }
+    fun beginRun() {
+        if (settings.shutterDelaySeconds > 0) countdown = settings.shutterDelaySeconds else pendingStart = true
     }
     val exposureMin = camera?.exposureTimeMinNs
     val exposureMax = camera?.exposureTimeMaxNs
@@ -425,6 +438,8 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                             coordinator.updateSettings(refreshPreview = true) { applyQuickPreset(it, preset, camera) }
                         },
                         camera = camera,
+                        onSave = { savePresetOpen = true },
+                        onDelete = { coordinator.removeQuickPreset(it.id) },
                     )
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -600,8 +615,10 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                             when {
                                 capturing -> coordinator.requestStop()
                                 countdown > 0 -> countdown = 0
-                                settings.shutterDelaySeconds > 0 -> countdown = settings.shutterDelaySeconds
-                                else -> pendingStart = true
+                                else -> {
+                                    val missing = missingDark()
+                                    if (missing != null) askDark = missing else beginRun()
+                                }
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -805,35 +822,87 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
         }
         }
     }
-    if (askDark) {
+    askDark?.let { (exposureNs, iso) ->
         AlertDialog(
-            onDismissRequest = { askDark = false },
+            onDismissRequest = { askDark = null },
             title = { Text("Create a dark first?") },
             text = {
                 Text(
-                    "Astro stacking is on and no master dark matches this lens, shutter, and ISO. " +
-                        "Cover the lens, then capture a dark. Later frames subtract that dark before they are aligned and averaged.",
+                    "Astro stacking is on and no master dark matches this lens, ${formatShutter(exposureNs)}, ISO $iso. " +
+                        "Cover the lens, then capture a dark. Shutter and ISO are locked to these values so the dark matches your next capture. " +
+                        "Later frames subtract that dark before they are aligned and averaged.",
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        askDark = false
-                        coordinator.requestDarkCapture(16)
+                        askDark = null
+                        coordinator.updateSettings(refreshPreview = true) { lockIso(lockShutter(it, exposureNs), iso) }
+                        darkNext = true
+                        beginRun()
                     },
                 ) { Text("16-frame dark") }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { askDark = false }) { Text("Cancel") }
+                    TextButton(onClick = { askDark = null }) { Text("Cancel") }
                     TextButton(
                         onClick = {
-                            askDark = false
-                            coordinator.requestCapture()
+                            askDark = null
+                            beginRun()
                         },
                     ) { Text("Continue") }
                 }
             },
+        )
+    }
+    if (savePresetOpen) {
+        val shutterText = camera?.let { resolveExposureNs(settings.copy(shutterAuto = false, exposureMode = ExposureMode.MANUAL), it) }
+        val currentShutter = if (shutterFollowsScene(settings)) coordinator.viewMeter.value?.exposureTimeNs ?: shutterText else shutterText
+        val currentIso = if (isoFollowsScene(settings)) coordinator.viewMeter.value?.iso ?: settings.iso else settings.iso
+        var name by remember(savePresetOpen) {
+            mutableStateOf(currentShutter?.let { "${formatShutter(it)} · ISO $currentIso" } ?: "My preset")
+        }
+        AlertDialog(
+            onDismissRequest = { savePresetOpen = false },
+            title = { Text("Save preset") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Saves the current shutter, ISO, and focus: " +
+                            "${currentShutter?.let(::formatShutter) ?: "—"}, ISO $currentIso, " +
+                            if (focusAuto) "autofocus" else formatFocus(settings.focusDiopters),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it.take(40) },
+                        singleLine = true,
+                        label = { Text("Name") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = currentShutter != null && name.isNotBlank(),
+                    onClick = {
+                        savePresetOpen = false
+                        coordinator.addQuickPreset(
+                            QuickPreset(
+                                id = "custom_${System.currentTimeMillis()}",
+                                name = name.trim(),
+                                note = "Saved by you",
+                                shutterNs = currentShutter ?: return@TextButton,
+                                iso = currentIso,
+                                focusDiopters = settings.focusDiopters,
+                                focusAuto = focusAuto,
+                                group = GROUP_CUSTOM,
+                            ),
+                        )
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { savePresetOpen = false }) { Text("Cancel") } },
         )
     }
 }
@@ -1139,16 +1208,18 @@ private fun PresetButton(
     isActive: (QuickPreset) -> Boolean,
     onPick: (QuickPreset) -> Unit,
     camera: com.meteorcam.session.model.CameraCapability?,
+    onSave: () -> Unit,
+    onDelete: (QuickPreset) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
-    val tint = if (enabled && presets.isNotEmpty()) scheme.primary else scheme.onSurface.copy(alpha = 0.3f)
+    val tint = if (enabled) scheme.primary else scheme.onSurface.copy(alpha = 0.3f)
     Box {
         Box(
             Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .clickable(enabled = enabled && presets.isNotEmpty()) { open = true },
+                .clickable(enabled = enabled) { open = true },
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.size(22.dp)) {
@@ -1161,36 +1232,73 @@ private fun PresetButton(
                 }
             }
         }
-        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Text(
-                "Quick presets",
-                style = MaterialTheme.typography.labelMedium,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        androidx.compose.material3.DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.heightIn(max = 440.dp),
+        ) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("+ Save current as preset", color = scheme.primary) },
+                onClick = {
+                    open = false
+                    onSave()
+                },
             )
-            presets.forEach { preset ->
-                val active = isActive(preset)
-                androidx.compose.material3.DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                preset.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (active) scheme.primary else scheme.onSurface,
-                            )
-                            val focus = if (preset.focusAuto && lensSupportsAutoFocus(camera?.afModes.orEmpty())) "AF" else "∞"
-                            Text(
-                                "${formatShutter(preset.shutterNs)} · ISO ${preset.iso} · $focus — ${preset.note}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    onClick = {
-                        open = false
-                        onPick(preset)
-                    },
+            val sections = listOf(
+                GROUP_CUSTOM to "My presets",
+                com.meteorcam.session.analysis.GROUP_SCENE to "Sky scenes",
+                GROUP_MANUAL to "Shutter · ISO",
+            )
+            sections.forEach { (group, title) ->
+                val items = presets.filter { it.group == group }
+                if (items.isEmpty()) return@forEach
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+                items.forEach { preset ->
+                    val active = isActive(preset)
+                    val focus = if (preset.focusAuto && lensSupportsAutoFocus(camera?.afModes.orEmpty())) "AF" else "∞"
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    preset.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (active) scheme.primary else scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (group == GROUP_MANUAL) "$focus focus" else "${formatShutter(preset.shutterNs)} · ISO ${preset.iso} · $focus — ${preset.note}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                )
+                            }
+                        },
+                        trailingIcon = if (group == GROUP_CUSTOM) {
+                            {
+                                Text(
+                                    "✕",
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onDelete(preset) }
+                                        .padding(8.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            open = false
+                            onPick(preset)
+                        },
+                    )
+                }
             }
         }
     }

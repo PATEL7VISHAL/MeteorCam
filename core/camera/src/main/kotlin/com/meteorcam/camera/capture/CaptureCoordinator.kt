@@ -190,14 +190,15 @@ class CaptureCoordinator(private val context: Context) {
             store.writeCapability(report, text)
             _capability.value = report
             _capabilityText.value = text
-            if (_presets.value.isEmpty()) {
-                val base = report.cameras.firstOrNull {
-                    it.cameraId == report.defaultCameraId && it.error == null
-                } ?: report.cameras.firstOrNull { it.error == null }
-                if (base != null) {
-                    val generated = com.meteorcam.session.analysis.generateQuickPresets(base)
-                    store.writeQuickPresets(generated)
-                    _presets.value = generated
+            val base = report.cameras.firstOrNull {
+                it.cameraId == report.defaultCameraId && it.error == null
+            } ?: report.cameras.firstOrNull { it.error == null }
+            if (base != null) {
+                val generated = com.meteorcam.session.analysis.generateQuickPresets(base)
+                val merged = com.meteorcam.session.analysis.mergeQuickPresets(_presets.value, generated)
+                if (merged != _presets.value) {
+                    store.writeQuickPresets(merged)
+                    _presets.value = merged
                 }
             }
             val snap = snapSettings(_settings.value, report.cameras, report.defaultCameraId)
@@ -208,6 +209,18 @@ class CaptureCoordinator(private val context: Context) {
             _settingsNote.value = snap.note
             refreshFiles()
         }
+    }
+
+    fun addQuickPreset(preset: com.meteorcam.session.analysis.QuickPreset) {
+        val updated = _presets.value + preset
+        _presets.value = updated
+        scope.launch { store.writeQuickPresets(updated) }
+    }
+
+    fun removeQuickPreset(id: String) {
+        val updated = _presets.value.filterNot { it.id == id }
+        _presets.value = updated
+        scope.launch { store.writeQuickPresets(updated) }
     }
 
     fun updateSettings(
