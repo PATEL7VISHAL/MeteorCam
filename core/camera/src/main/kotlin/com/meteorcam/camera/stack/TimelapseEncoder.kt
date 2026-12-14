@@ -173,7 +173,9 @@ internal class TimelapseEncoder(
         } else {
             null
         }
-        for (y in 0 until height) {
+        // Rows write distinct bytes (chroma only from even rows), so they can run on separate threads.
+        com.meteorcam.session.stack.parallelRows(height) { fromRow, toRow ->
+        for (y in fromRow until toRow) {
             val src = y * width
             val yRow = y * yStride
             val chromaRow = (y / 2) * uStride
@@ -202,6 +204,7 @@ internal class TimelapseEncoder(
                     }
                 }
             }
+        }
         }
         putAll(yPlane.buffer, yBytes)
         putAll(uPlane.buffer, uBytes)

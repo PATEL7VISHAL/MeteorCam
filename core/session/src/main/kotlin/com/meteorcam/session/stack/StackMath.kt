@@ -83,43 +83,27 @@ class RunningStack(val width: Int, val height: Int) {
         return AddResult(true, shift.first, shift.second, null)
     }
 
+    /** Rows are independent, so they are split across threads. Each pixel is written by exactly one row. */
     private fun accumulate(samples: ShortArray, dark: FloatArray?, dx: Int, dy: Int) {
-        if (dx == 0 && dy == 0) {
-            val pixels = width * height
-            var index = 0
-            if (dark == null) {
-                while (index < pixels) {
-                    blend(index, rawSample(samples[index]).toFloat())
-                    index += 1
-                }
-            } else {
-                while (index < pixels) {
-                    blend(index, rawSample(samples[index]).toFloat() - dark[index])
-                    index += 1
-                }
-            }
-            return
-        }
         val xStart = max(0, -dx)
         val xEnd = minOf(width, width - dx)
         if (xStart >= xEnd) return
-        var y = 0
-        while (y < height) {
-            val sourceY = y + dy
-            if (sourceY in 0 until height) {
+        parallelRows(height) { from, to ->
+            for (y in from until to) {
+                val sourceY = y + dy
+                if (sourceY !in 0 until height) continue
                 val destinationRow = y * width
-                val sourceRow = sourceY * width
-                var x = xStart
-                while (x < xEnd) {
-                    val source = sourceRow + x + dx
-                    val destination = destinationRow + x
-                    val light = rawSample(samples[source]).toFloat()
-                    val value = if (dark == null) light else light - dark[source]
-                    blend(destination, value)
-                    x += 1
+                val sourceRow = sourceY * width + dx
+                if (dark == null) {
+                    for (x in xStart until xEnd) {
+                        blend(destinationRow + x, rawSample(samples[sourceRow + x]).toFloat())
+                    }
+                } else {
+                    for (x in xStart until xEnd) {
+                        blend(destinationRow + x, rawSample(samples[sourceRow + x]).toFloat() - dark[sourceRow + x])
+                    }
                 }
             }
-            y += 1
         }
     }
 
@@ -136,25 +120,24 @@ fun detectStars(samples: ShortArray, width: Int, height: Int, bin: Int = 4, dark
     val binsHigh = height / bin
     if (binsWide < 3 || binsHigh < 3) return emptyList()
     val bins = IntArray(binsWide * binsHigh)
-    val usedHeight = binsHigh * bin
     val usedWidth = binsWide * bin
     val darkSamples = if (dark != null && dark.size >= samples.size) dark else null
-    var y = 0
-    while (y < usedHeight) {
-        val binY = y / bin
-        val row = y * width
-        var x = 0
-        while (x < usedWidth) {
-            val index = row + x
-            val light = if (darkSamples == null) {
-                rawSample(samples[index])
-            } else {
-                rawSample(samples[index]) - darkSamples[index].toInt()
+    parallelRows(binsHigh) { fromBin, toBin ->
+        for (binY in fromBin until toBin) {
+            for (y in binY * bin until binY * bin + bin) {
+                val row = y * width
+                val binRow = binY * binsWide
+                for (x in 0 until usedWidth) {
+                    val index = row + x
+                    val light = if (darkSamples == null) {
+                        rawSample(samples[index])
+                    } else {
+                        rawSample(samples[index]) - darkSamples[index].toInt()
+                    }
+                    bins[binRow + x / bin] += light.coerceAtLeast(0)
+                }
             }
-            bins[binY * binsWide + x / bin] += light.coerceAtLeast(0)
-            x += 1
         }
-        y += 1
     }
     var brightestBin = 0
     for (value in bins) if (value > brightestBin) brightestBin = value

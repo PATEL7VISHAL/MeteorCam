@@ -21,7 +21,8 @@ internal class StackWorker(
     private val dark: FloatArray?,
     private val align: Boolean,
     val integrating: Boolean = true,
-    private val onFrame: ((ShortArray) -> Unit)? = null,
+    makeFrame: ((ShortArray) -> Bitmap?)? = null,
+    encodeFrame: ((Bitmap) -> Unit)? = null,
 ) {
     private val buffer = RawFrameBuffer(capacity)
     private val stack = if (integrating) RunningStack(width, height) else null
@@ -29,19 +30,22 @@ internal class StackWorker(
     private val started = AtomicBoolean(false)
     private val joined = AtomicBoolean(false)
     private val thread = Thread(::loop, "meteorcam-stack")
-    private val gradePool = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val timelapse = if (makeFrame != null && encodeFrame != null) TimelapsePipeline(makeFrame, encodeFrame) else null
     val capacity: Int = buffer.capacity
-    val gradesFrames: Boolean = onFrame != null
+    val gradesFrames: Boolean = timelapse != null
     val integrated: Int get() = stack?.integrated ?: 0
     var alignmentSkips: Int = 0
         private set
     var workerErrors: Int = 0
         private set
-    var gradeFailures: Int = 0
-        private set
+    val gradeFailures: Int get() = timelapse?.failedFrames ?: 0
+    val timelapseDropped: Int get() = timelapse?.droppedFrames ?: 0
 
     fun start() {
-        if (started.compareAndSet(false, true)) thread.start()
+        if (started.compareAndSet(false, true)) {
+            timelapse?.start()
+            thread.start()
+        }
     }
 
     fun depth(): Int = buffer.depth()
@@ -57,7 +61,7 @@ internal class StackWorker(
             val extra = buffer.poll(0) ?: break
             accept(extra)
         }
-        gradePool.shutdown()
+        timelapse?.finish(timeoutMs)
         return stack ?: RunningStack(0, 0)
     }
 
@@ -79,39 +83,15 @@ internal class StackWorker(
     }
 
     private fun accept(frame: ShortArray) {
-        val grade = onFrame
-        val pending = if (grade != null && stack != null) {
-            gradePool.submit {
-                grade(frame)
-            }
-        } else {
-            null
-        }
-        if (pending == null && grade != null) {
-            try {
-                grade(frame)
-            } catch (error: Throwable) {
-                gradeFailures += 1
-                android.util.Log.e("MeteorCam", "Timelapse frame was skipped", error)
-            }
-        }
-        val target = stack
-        if (target != null) {
-            try {
-                val result = target.add(frame, dark, align)
-                if (!result.integrated) alignmentSkips += 1
-            } catch (error: Throwable) {
-                workerErrors += 1
-                android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
-            }
-        }
-        if (pending != null) {
-            try {
-                pending.get()
-            } catch (error: Throwable) {
-                gradeFailures += 1
-                android.util.Log.e("MeteorCam", "Timelapse frame was skipped", error)
-            }
+        // The frame is only read by both consumers. With a stack, a slow timelapse drops its frame instead of stalling the stack.
+        timelapse?.offer(frame, if (stack != null) 100L else 5_000L)
+        val target = stack ?: return
+        try {
+            val result = target.add(frame, dark, align)
+            if (!result.integrated) alignmentSkips += 1
+        } catch (error: Throwable) {
+            workerErrors += 1
+            android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
         }
     }
 }

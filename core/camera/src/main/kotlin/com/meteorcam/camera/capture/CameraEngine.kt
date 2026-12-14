@@ -345,11 +345,11 @@ class CameraEngine(
             )
             val videoEncoder = encoder
             val gradeSmoothing = com.meteorcam.session.stack.AstroSmoothing()
-            val onTimelapseFrame: ((ShortArray) -> Unit)? = if (videoEncoder == null) {
+            val makeTimelapseFrame: ((ShortArray) -> android.graphics.Bitmap?)? = if (videoEncoder == null) {
                 null
             } else {
                 { samples ->
-                    val bitmap = binnedFrameBitmap(
+                    binnedFrameBitmap(
                         samples,
                         outWidth,
                         outHeight,
@@ -360,23 +360,27 @@ class CameraEngine(
                         levelScale = levelScaleFor(camera.whiteLevel),
                         smoothing = gradeSmoothing,
                     )
-                    if (bitmap != null) {
-                        try {
-                            if (!posterSaved && !useStack) {
-                                val preview = dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg")
-                                store.writeAtomically(preview) { output ->
-                                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output)
-                                }
-                                posterSaved = true
+                }
+            }
+            val encodeTimelapseFrame: ((android.graphics.Bitmap) -> Unit)? = if (videoEncoder == null) {
+                null
+            } else {
+                { bitmap ->
+                    try {
+                        if (!posterSaved && !useStack) {
+                            val preview = dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg")
+                            store.writeAtomically(preview) { output ->
+                                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output)
                             }
-                            videoEncoder.add(bitmap)
-                        } finally {
-                            bitmap.recycle()
+                            posterSaved = true
                         }
+                        videoEncoder.add(bitmap)
+                    } finally {
+                        bitmap.recycle()
                     }
                 }
             }
-            val worker = if (useStack || onTimelapseFrame != null) {
+            val worker = if (useStack || makeTimelapseFrame != null) {
                 StackWorker(
                     width = outWidth,
                     height = outHeight,
@@ -384,7 +388,8 @@ class CameraEngine(
                     dark = darkSamples,
                     align = plan.stackingEnabled && !plan.integrateAsDark,
                     integrating = useStack,
-                    onFrame = onTimelapseFrame,
+                    makeFrame = makeTimelapseFrame,
+                    encodeFrame = encodeTimelapseFrame,
                 ).also { it.start() }
             } else {
                 null
@@ -818,6 +823,9 @@ class CameraEngine(
             val notes = mutableListOf("Frames were encoded for the timelapse and were not stacked.")
             if (worker.gradeFailures > 0) {
                 notes += "${worker.gradeFailures} frames could not be graded for the timelapse."
+            }
+            if (worker.timelapseDropped > 0) {
+                notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
             }
             return notes
         }
