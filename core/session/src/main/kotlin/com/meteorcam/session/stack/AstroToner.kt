@@ -83,6 +83,7 @@ class TemporalMean(private val window: Int) {
 private const val CURVE = 0.4f
 private const val PEDESTAL = 0.11f
 private const val SATURATION = 0.8f
+private const val COMPACT_WIDTH = 1200
 private val WIDE_PASSES = 1
 private val WIDE_FACTOR = 4
 private val CHROMA_FACTOR = 2
@@ -156,9 +157,11 @@ fun astroGrade(
     // Sky grain is smoothed harder than stars: the wide copy is mixed in only where the signal is near the noise.
     val wide = luma.copyOf()
     boxBlur(luma, scratch, width, height)
-    blurScaled(wide, width, height, WIDE_FACTOR, WIDE_PASSES)
+    // Smoothing radii were tuned for a ~2000 px wide image, so smaller images use proportionally smaller ones.
+    val compact = width < COMPACT_WIDTH
+    blurScaled(wide, width, height, if (compact) WIDE_FACTOR / 2 else WIDE_FACTOR, if (compact) 2 else WIDE_PASSES)
     for (plane in planes) {
-        blurScaled(plane, width, height, CHROMA_FACTOR, CHROMA_PASSES)
+        blurScaled(plane, width, height, if (compact) 1 else CHROMA_FACTOR, if (compact) 2 else CHROMA_PASSES)
     }
 
     val positiveTone = TONE_POSITIVE
