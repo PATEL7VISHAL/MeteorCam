@@ -5,10 +5,23 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 
 /** Largest star drift accepted when registering one frame onto the stack. */
 const val MAX_ALIGNMENT_SHIFT_PX = 600
+
+/**
+ * A meteor at a short shutter often crosses several frames. This long a gap is still stacked at the
+ * last good shift. A longer gap is left out so clouds do not smear the stars.
+ */
+const val METEOR_HOLD_SECONDS = 15.0
+
+fun unalignedKeepFrames(exposureNs: Long?): Int {
+    val seconds = (exposureNs ?: 0L) / 1_000_000_000.0
+    if (seconds < 0.05) return 30
+    return ceil(METEOR_HOLD_SECONDS / seconds).toInt().coerceIn(4, 60)
+}
 
 fun clampBufferFrames(value: Int): Int = value.coerceIn(1, 8)
 
@@ -31,7 +44,11 @@ data class AddResult(
  * for the sum and does not round each frame back to an integer. Pixels that the
  * shift leaves outside the frame keep their previous count.
  */
-class RunningStack(val width: Int, val height: Int) {
+class RunningStack(
+    val width: Int,
+    val height: Int,
+    private val maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
+) {
     val mean = FloatArray(width * height)
     val count = IntArray(width * height)
     var integrated: Int = 0
@@ -40,6 +57,8 @@ class RunningStack(val width: Int, val height: Int) {
     private var lastShiftX = 0
     private var lastShiftY = 0
     private var anchored = false
+    /** Unmatched frames kept since the last good lock. The reference stays on that lock. */
+    private var keptUnaligned = 0
     private var hotFor: FloatArray? = null
     private var hot: BooleanArray? = null
 
@@ -98,24 +117,38 @@ class RunningStack(val width: Int, val height: Int) {
             }
             referenceStars = stars
             anchored = true
+            keptUnaligned = 0
             accumulate(samples, dark, 0, 0)
             integrated += 1
             return AddResult(true, 0, 0, null)
         }
         val reference = referenceStars ?: return AddResult(false, 0, 0, "The stack has no reference stars.")
-        val shift = translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, lastShiftX, lastShiftY, 160)
-            ?: translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, lastShiftX, lastShiftY, 400)
-            ?: return AddResult(
-                integrated = false,
-                shiftX = 0,
-                shiftY = 0,
-                reason = "Star alignment found no consistent shift. The frame was left out of the stack.",
-            )
-        accumulate(samples, dark, shift.first, shift.second)
-        lastShiftX = shift.first
-        lastShiftY = shift.second
+        // The reference is the last frame that matched, so the new shift is only the motion since then.
+        val step = translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 160)
+            ?: translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 400)
+        if (step == null) {
+            if (keptUnaligned >= maxUnalignedFrames) {
+                return AddResult(
+                    integrated = false,
+                    shiftX = 0,
+                    shiftY = 0,
+                    reason = "Star alignment found no consistent shift. The frame was left out of the stack.",
+                )
+            }
+            keptUnaligned += 1
+            accumulate(samples, dark, lastShiftX, lastShiftY)
+            integrated += 1
+            return AddResult(true, lastShiftX, lastShiftY, null)
+        }
+        val totalX = lastShiftX + step.first
+        val totalY = lastShiftY + step.second
+        accumulate(samples, dark, totalX, totalY)
+        lastShiftX = totalX
+        lastShiftY = totalY
+        referenceStars = stars
+        keptUnaligned = 0
         integrated += 1
-        return AddResult(true, shift.first, shift.second, null)
+        return AddResult(true, totalX, totalY, null)
     }
 
     /** Rows are independent, so they are split across threads. Each pixel is written by exactly one row. */

@@ -10,6 +10,7 @@ import com.meteorcam.session.stack.astroGrade
 import com.meteorcam.session.stack.parallelRows
 import com.meteorcam.session.stack.bayerChannel
 import com.meteorcam.session.stack.rawSample
+import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.storage.MeteorStore
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,12 +21,13 @@ internal class StackWorker(
     capacity: Int,
     private val dark: FloatArray?,
     private val align: Boolean,
+    maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     val integrating: Boolean = true,
     makeFrame: ((ShortArray) -> Bitmap?)? = null,
     encodeFrame: ((Bitmap) -> Unit)? = null,
 ) {
     private val buffer = RawFrameBuffer(capacity)
-    private val stack = if (integrating) RunningStack(width, height) else null
+    private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames) else null
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
     private val joined = AtomicBoolean(false)

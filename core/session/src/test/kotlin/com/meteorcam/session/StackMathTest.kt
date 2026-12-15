@@ -85,15 +85,32 @@ class StackMathTest {
     }
 
     @Test
-    fun aFrameWithoutAStarMatchIsLeftOut() {
-        val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40))
+    fun aMeteorAcrossSeveralFramesIsKeptThenTheStackLocksAgain() {
+        val stack = RunningStack(64, 64, maxUnalignedFrames = 3)
+        assertTrue(stack.add(field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40)), null, true).integrated)
+        val moved = stack.add(field(64, 64, listOf(16 to 8, 32 to 8, 16 to 24, 48 to 40)), null, true)
+        assertTrue(moved.integrated)
+        assertEquals(8, moved.shiftX)
         val noise = ShortArray(64 * 64) { 20 }
-        val stack = RunningStack(64, 64)
-        assertTrue(stack.add(first, dark = null, align = true).integrated)
-        val skipped = stack.add(noise, dark = null, align = true)
-        assertFalse(skipped.integrated)
-        assertEquals(1, stack.integrated)
+        repeat(3) { index ->
+            val kept = stack.add(noise, null, true)
+            assertTrue("frame $index", kept.integrated)
+            assertEquals(8, kept.shiftX)
+        }
+        assertFalse(stack.add(noise, null, true).integrated)
+        val again = stack.add(field(64, 64, listOf(20 to 12, 36 to 12, 20 to 28, 52 to 44)), null, true)
+        assertTrue(again.integrated)
+        assertEquals(12, again.shiftX)
+        assertEquals(4, again.shiftY)
+        assertEquals(6, stack.integrated)
         assertTrue(stack.mean[8 * 64 + 8] > 100f)
+    }
+
+    @Test
+    fun shortShutterKeepsEnoughFramesForAMultiFrameMeteor() {
+        assertEquals(30, com.meteorcam.session.stack.unalignedKeepFrames(500_000_000L))
+        assertEquals(15, com.meteorcam.session.stack.unalignedKeepFrames(1_000_000_000L))
+        assertEquals(60, com.meteorcam.session.stack.unalignedKeepFrames(100_000_000L))
     }
 
     @Test

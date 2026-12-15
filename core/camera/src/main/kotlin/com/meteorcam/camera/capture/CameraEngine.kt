@@ -60,6 +60,7 @@ import com.meteorcam.session.model.StopReasons
 import com.meteorcam.session.model.StorageSummary
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
+import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.stack.cropFloats
 import com.meteorcam.session.stack.cropRectFor
 import com.meteorcam.session.stack.resolveDark
@@ -409,6 +410,7 @@ class CameraEngine(
                     capacity = plan.processBufferFrames,
                     dark = darkSamples,
                     align = plan.stackingEnabled && !plan.integrateAsDark,
+                    maxUnalignedFrames = unalignedKeepFrames(plan.exposureTimeNs),
                     integrating = useStack,
                     makeFrame = makeTimelapseFrame,
                     encodeFrame = encodeTimelapseFrame,
@@ -853,7 +855,7 @@ class CameraEngine(
         }
         val notes = mutableListOf(
             "Stack integrated ${stack.integrated} frames. " +
-                "${worker.alignmentSkips} frames were left out because no consistent star shift was found (stars must be visible; a room or daylight scene has none to match). " +
+                "${worker.alignmentSkips} frames were left out of the stack after star alignment could not agree on one shift. They stay in the timelapse. " +
                 "$overflows frames missed a full queue and were not added.",
         )
         if (worker.workerErrors > 0) {

@@ -38,6 +38,14 @@ android {
         compose = true
         buildConfig = true
     }
+    androidComponents {
+        onVariants { variant ->
+            variant.outputs.forEach { output ->
+                // 0.1.0-beta-debug.apk / 0.1.0-beta-release.apk, from versionName plus the build type suffix.
+                output.outputFileName.set(output.versionName.map { "$it.apk" })
+            }
+        }
+    }
 }
 
 kotlin {
