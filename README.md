@@ -1,52 +1,135 @@
 # MeteorCam
 
-Android app for night-sky stills and timelapse on a phone camera. It captures RAW frames, subtracts a matching master dark, aligns on stars, and writes a stacked JPEG plus an H.264 timelapse. Copies of both go to `DCIM/MeteorCam` so they show up in the gallery. A session report records the exposure, interval, and anything the stack left out.
+MeteorCam is an Android app for capturing night-sky photos and timelapses using a phone camera.
 
-Requires Android 12 (API 31). It has been used on a Pixel 6a.
+It captures RAW frames, applies matching master-dark calibration, aligns stars, and produces a stacked JPEG image and an H.264 timelapse. Both outputs are copied to `DCIM/MeteorCam` so they appear in the phone's gallery. Each session also includes a report with capture settings and processing details.
+
+**Requirements:** Android 12 (API 31) or later. Currently tested on a Google Pixel 6a.
+
+## Features
+
+- Manual camera controls for lens, shutter speed, ISO, and focus.
+- RAW frame capture.
+- Master dark-frame calibration.
+- Star alignment and image stacking.
+- H.264 timelapse generation.
+- Optional RAW frame retention.
+- Session reports with capture and processing information.
 
 ## Build
 
-The SDK path belongs in `local.properties`:
+Set the Android SDK path in `local.properties`:
 
-```
+```properties
 sdk.dir=/path/to/android-sdk
 ```
 
-```
+Run the tests and build a debug APK:
+
+```bash
 ./gradlew :core:session:test :app:assembleDebug
+```
+
+Build a release APK:
+
+```bash
 ./gradlew :app:assembleRelease
 ```
 
-The APK is named from the version and the build type, for example `app/build/outputs/apk/debug/0.1.0-beta-debug.apk` and `app/build/outputs/apk/release/0.1.0-beta-release.apk`. The release build is minified and signed with the debug key so it can be installed locally. Use a real keystore before publishing.
+The APK is named using the app version and build type. For example:
 
-On a phone with USB debugging:
-
+```text
+app/build/outputs/apk/debug/0.1.0-beta-debug.apk
+app/build/outputs/apk/release/0.1.0-beta-release.apk
 ```
+
+The current release build is minified and signed with the debug key for local installation. Configure a proper release keystore before publishing.
+
+Install the debug build on a connected phone with USB debugging enabled:
+
+```bash
 ./gradlew :app:installDebug
 ```
 
-## Use
+## How to use
 
-1. Put the phone on a tripod, open Camera, and allow camera access.
-2. Pick a lens, then shutter, ISO, and focus. Infinity focus and a short shutter (about 0.5–2 s) suit meteors. Presets such as Meteor watch are a starting point. The viewfinder meters automatically; the saved frames use the exposure and ISO chosen when the run starts.
-3. On the Dark tab, cover the lens and capture a master dark at that same shutter, ISO, and lens. A later light run subtracts it before alignment.
-4. Set the run length, turn the stack and timelapse on, and start. Keep every RAW off is the normal mode: each frame is stacked and encoded, then released, so a long run does not fill the disk with DNGs.
-5. When the run ends, the stacked JPEG and the timelapse are copied to `DCIM/MeteorCam`. Photos lists the session and its report.
+### 1. Create a master dark frame
 
-The timelapse keeps every captured frame. The stack can leave a frame out when star positions no longer share one shift. That count is in the session report, and those frames are still in the video.
+Before capturing the night sky, open the **Dark** tab.
+
+- Cover the camera lens completely so no light enters.
+- Select the lens, ISO, and shutter speed you plan to use.
+- Capture the dark frames to create a master dark.
+
+A dark frame records sensor noise and other unwanted patterns without the light from the sky. MeteorCam uses the matching master dark to calibrate light frames before further processing.
+
+For the best match, use the same lens, ISO, and exposure time. Sensor temperature can also affect how closely the dark frame matches.
+
+### 2. Configure the camera
+
+Open the camera screen and choose:
+
+- **Lens:** Select the camera you want to use.
+- **Shutter:** Choose how long each frame is exposed.
+- **ISO:** Adjust sensor sensitivity.
+- **Focus:** Set focus manually, usually near infinity for stars.
+
+For meteor watching, shorter exposures (around 0.5–2 seconds) allow more individual frames to be captured during a session. This gives you more opportunities to catch brief events.
+
+For faint stars and deeper sky detail, longer exposures collect more light per frame. However, they also mean fewer frames during a fixed session and can increase sky brightness or star movement.
+
+There is no single best exposure for every situation. Choose settings according to what you want to capture.
+
+The viewfinder meters automatically. Captured frames use the exposure and ISO selected when the session starts.
+
+### 3. Start a capture session
+
+Choose the session duration and enable the processing options you want:
+
+- **Stacking:** Align and combine suitable frames to produce a final image.
+- **Timelapse:** Generate an H.264 video from captured frames.
+- **RAW retention:** Keep the original RAW files if you want to inspect or process them later.
+
+RAW retention is disabled by default. In the normal workflow, frames are processed and temporary RAW data is released to avoid filling the phone's storage during long sessions.
+
+Put the phone on a stable tripod, then start the session.
+
+### 4. View the results
+
+When processing finishes, MeteorCam saves the results to:
+
+```text
+DCIM/MeteorCam
+```
+
+The session results include:
+
+- **Stacked JPEG:** The final aligned and combined image.
+- **Timelapse:** An H.264 video of the capture session.
+- **Session report:** Capture settings and processing details, including frames excluded from stacking.
+
+A frame can be excluded from stacking when its stars cannot be aligned reliably with the other frames. This does not necessarily mean that the frame is lost from the timelapse.
+
+The Photos screen lists saved sessions and their reports.
 
 ## Why this exists
 
-I had been using Google Camera, both Astro mode and timelapse. They work well, and a meteor can still fall between frames when the shutter stays long. A GCam port, with a few developer settings changed, could bring the shutter down, but the built-in Kepler path was fixed at about 10 fps into a 1 second clip. I wanted the shutter, the length of the run, and the timelapse playback in my own hands.
+I had been using Google Camera, both Astro mode and timelapse. They work well, but a meteor can still fall between frames when the shutter stays long.
 
-Working through frames in [Siril](https://siril.org/) made the rest concrete: darks, registration, and what a stack is actually averaging. MeteorCam is that workflow on the phone, with the controls left visible.
+A GCam port, with a few developer settings changed, could bring the shutter down, but the built-in Kepler path was fixed at about 10 fps into a 1-second clip. I wanted control over the shutter, the length of the run, and the timelapse playback.
 
-It was written with a coding agent, in the usual way of vibe coding, and then tried at night on a real phone. The ideas and the testing are mine. The agent did a great deal of the typing, and the nights decided what stayed.
+Working through frames in [Siril](https://siril.org/) made the rest concrete: dark frames, registration, and what a stack is actually averaging. MeteorCam brings that workflow to the phone while keeping the camera controls visible.
+
+## Development
+
+MeteorCam has been developed with AI coding agents. The implementation has been generated with substantial AI assistance, and I am continuing to inspect, review, and test the code on real hardware.
+
+The project is still evolving. Performance, camera compatibility, and processing behaviour need further testing across devices.
 
 ## Inspiration
 
 - Google Camera, for Astro mode and timelapse.
-- GCam ports collected by Celso Azevedo: [celsoazevedo.com/files/android/google-camera](https://www.celsoazevedo.com/files/android/google-camera/)
+- GCam ports collected by Celso Azevedo: https://www.celsoazevedo.com/files/android/google-camera/
 - [Siril](https://siril.org/), for stacking, calibration, and a clear picture of the processing.
 
-See `ARCHITECTURE.md` for the module split and the capture rules.
+See `ARCHITECTURE.md` for the module split and capture rules.
