@@ -16,6 +16,7 @@ import com.meteorcam.session.analysis.snapSettings
 import com.meteorcam.session.analysis.toggleIsoAuto
 import com.meteorcam.session.analysis.toggleShutterAuto
 import com.meteorcam.session.model.CameraCapability
+import com.meteorcam.session.model.ExposurePresets
 import com.meteorcam.session.model.RunChoice
 import com.meteorcam.session.model.ExposureMode
 import com.meteorcam.session.model.GalleryLocation
@@ -126,9 +127,26 @@ class CameraScaleTest {
     }
 
     @Test
+    fun firstLaunchUsesTheNightDefaults() {
+        val settings = UserSettings()
+        assertEquals(ExposurePresets.MS_500, settings.exposurePreset)
+        assertEquals(400, settings.iso)
+        assertEquals(0f, settings.focusDiopters)
+        assertFalse(settings.focusAuto)
+        assertTrue(settings.timelapseEnabled)
+        assertEquals(0, settings.timelapseFps)
+        assertEquals(24, settings.timelapsePlaybackFps)
+        assertTrue(settings.captureSoundEnabled)
+        assertTrue(settings.stackingEnabled)
+    }
+
+    @Test
     fun singleShotAndTimelapseReplaceTheStackLength() {
         val camera = lens("OFF")
-        val single = buildPlan(UserSettings(cameraId = "0", stackingEnabled = false), camera).plan!!
+        val single = buildPlan(
+            UserSettings(cameraId = "0", stackingEnabled = false, timelapseEnabled = false),
+            camera,
+        ).plan!!
         assertEquals(1, single.frameCount)
         assertNull(single.durationMs)
         assertFalse(single.stackingEnabled)
@@ -138,6 +156,8 @@ class CameraScaleTest {
             UserSettings(
                 cameraId = "0",
                 timelapseEnabled = true,
+                timelapseFps = 1,
+                timelapsePlaybackFps = 10,
                 timelapseFrameCount = 30,
                 timelapseIntervalSeconds = 2,
                 runChoice = RunChoice.MIN_10,

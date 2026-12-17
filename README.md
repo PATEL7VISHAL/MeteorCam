@@ -132,4 +132,6 @@ The project is still evolving. Performance, camera compatibility, and processing
 - GCam ports collected by Celso Azevedo: https://www.celsoazevedo.com/files/android/google-camera/
 - [Siril](https://siril.org/), for stacking, calibration, and a clear picture of the processing.
 
-See `ARCHITECTURE.md` for the module split and capture rules.
+On a first launch the shutter starts at 0.5 s, ISO 400, and infinity focus. Timelapse is on, playback is 24, capture pace is Max, and the shutter sound is on. A phone that already has saved settings keeps those.
+
+How capture, stacking, and timelapse actually work is in [docs/PROCESSING.md](docs/PROCESSING.md). `ARCHITECTURE.md` is the older module note.

@@ -122,11 +122,11 @@ const val DROPPED_FRAME_DEFINITION =
 data class UserSettings(
     val cameraId: String? = null,
     val exposureMode: ExposureMode = ExposureMode.MANUAL,
-    val exposurePreset: String = ExposurePresets.S_1,
-    val customExposureMs: Long = 1_000L,
+    val exposurePreset: String = ExposurePresets.MS_500,
+    val customExposureMs: Long = 500L,
     /** Exact viewfinder meter. Used for custom exposure until the user edits the milliseconds. */
     val lockedExposureNs: Long? = null,
-    val iso: Int = 800,
+    val iso: Int = 400,
     /** Shutter follows the viewfinder. Independent of ISO. */
     val shutterAuto: Boolean = false,
     /** ISO follows the viewfinder. Independent of shutter. */
@@ -148,14 +148,14 @@ data class UserSettings(
     val shutterDelaySeconds: Int = 0,
     /** Astro stacking. On by default. Off saves one JPEG and skips the dark. */
     val stackingEnabled: Boolean = true,
-    val timelapseEnabled: Boolean = false,
+    val timelapseEnabled: Boolean = true,
     val timelapseFrameCount: Int = 30,
     /** Extra seconds between timelapse frames. Kept so older settings files still load. */
     val timelapseIntervalSeconds: Int = 1,
     /** 0 runs as fast as the shutter allows. 1, 2, or 4 is that many frames each second. */
-    val timelapseFps: Int = 1,
+    val timelapseFps: Int = 0,
     /** Captured frames packed into one second of the finished video. */
-    val timelapsePlaybackFps: Int = 10,
+    val timelapsePlaybackFps: Int = 24,
     /** Shutter click after a capture that saved at least one frame. */
     val captureSoundEnabled: Boolean = true,
     /** A different tone and a notification when a frame fails or a session is interrupted. */
