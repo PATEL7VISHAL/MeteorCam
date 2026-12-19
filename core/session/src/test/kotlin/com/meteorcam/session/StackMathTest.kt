@@ -66,10 +66,23 @@ class StackMathTest {
     }
 
     @Test
+    fun aTwoPixelStarDriftIsAligned() {
+        val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40, 48 to 16))
+        val second = field(64, 64, listOf(10 to 9, 26 to 9, 10 to 25, 42 to 41, 50 to 17))
+        val stack = RunningStack(64, 64)
+        assertTrue(stack.add(first, dark = null, align = true).integrated)
+        val added = stack.add(second, dark = null, align = true)
+        assertTrue(added.integrated)
+        assertEquals(2, added.shiftX)
+        assertEquals(1, added.shiftY)
+        assertTrue(stack.mean[8 * 64 + 8] > 100f)
+    }
+
+    @Test
     fun inconsistentShiftIsLeftOutOfTheStack() {
         val shift = translation(
-            reference = listOf(Star(0, 0, 1), Star(10, 0, 1), Star(0, 10, 1), Star(30, 30, 1)),
-            current = listOf(Star(1, 0, 1), Star(80, 0, 1), Star(0, 90, 1), Star(40, 70, 1)),
+            reference = listOf(Star(0f, 0f, 1), Star(10f, 0f, 1), Star(0f, 10f, 1), Star(30f, 30f, 1)),
+            current = listOf(Star(1f, 0f, 1), Star(80f, 0f, 1), Star(0f, 90f, 1), Star(40f, 70f, 1)),
             maxShiftPx = 100,
         )
         assertNull(shift)
@@ -95,7 +108,7 @@ class StackMathTest {
         repeat(3) { index ->
             val kept = stack.add(noise, null, true)
             assertTrue("frame $index", kept.integrated)
-            assertEquals(8, kept.shiftX)
+            assertEquals(8 + 8 * (index + 1), kept.shiftX)
         }
         assertFalse(stack.add(noise, null, true).integrated)
         val again = stack.add(field(64, 64, listOf(20 to 12, 36 to 12, 20 to 28, 52 to 44)), null, true)

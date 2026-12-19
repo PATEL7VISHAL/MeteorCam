@@ -27,7 +27,7 @@ fun clampBufferFrames(value: Int): Int = value.coerceIn(1, 8)
 
 fun rawSample(sample: Short): Int = sample.toInt() and 0xFFFF
 
-data class Star(val x: Int, val y: Int, val score: Int)
+data class Star(val x: Float, val y: Float, val score: Int)
 
 data class AddResult(
     val integrated: Boolean,
@@ -54,8 +54,11 @@ class RunningStack(
     var integrated: Int = 0
         private set
     private var referenceStars: List<Star>? = null
-    private var lastShiftX = 0
-    private var lastShiftY = 0
+    private var lastShiftX = 0f
+    private var lastShiftY = 0f
+    private var lastStepX = 0f
+    private var lastStepY = 0f
+    private var haveStep = false
     private var anchored = false
     /** Unmatched frames kept since the last good lock. The reference stays on that lock. */
     private var keptUnaligned = 0
@@ -136,19 +139,30 @@ class RunningStack(
                 )
             }
             keptUnaligned += 1
-            accumulate(samples, dark, lastShiftX, lastShiftY)
+            // A meteor or a brief miss should follow the sky, not freeze on the last lock.
+            val predictedX = lastShiftX + if (haveStep) lastStepX * keptUnaligned else 0f
+            val predictedY = lastShiftY + if (haveStep) lastStepY * keptUnaligned else 0f
+            val appliedX = kotlin.math.round(predictedX).toInt()
+            val appliedY = kotlin.math.round(predictedY).toInt()
+            accumulate(samples, dark, appliedX, appliedY)
             integrated += 1
-            return AddResult(true, lastShiftX, lastShiftY, null)
+            return AddResult(true, appliedX, appliedY, null)
         }
+        // Keep the total in pixels. Rounding each small step would drop a drift under half a pixel.
         val totalX = lastShiftX + step.first
         val totalY = lastShiftY + step.second
-        accumulate(samples, dark, totalX, totalY)
+        val appliedX = kotlin.math.round(totalX).toInt()
+        val appliedY = kotlin.math.round(totalY).toInt()
+        accumulate(samples, dark, appliedX, appliedY)
+        lastStepX = step.first
+        lastStepY = step.second
+        haveStep = true
         lastShiftX = totalX
         lastShiftY = totalY
         referenceStars = stars
         keptUnaligned = 0
         integrated += 1
-        return AddResult(true, totalX, totalY, null)
+        return AddResult(true, appliedX, appliedY, null)
     }
 
     /** Rows are independent, so they are split across threads. Each pixel is written by exactly one row. */
@@ -236,11 +250,97 @@ fun detectStars(samples: ShortArray, width: Int, height: Int, bin: Int = 4, dark
                 if (!brightest) break
             }
             if (brightest) {
-                peaks += Star(binX * bin + bin / 2, binY * bin + bin / 2, value)
+                val coarseX = binX * bin + bin / 2
+                val coarseY = binY * bin + bin / 2
+                val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples)
+                if (refined != null) peaks += refined
             }
         }
     }
     return peaks.sortedByDescending { it.score }.take(30)
+}
+
+/**
+ * The 4-pixel peak is only a coarse lock. A short sidereal step is often 1 or 2 pixels,
+ * which that grid rounds away, and the stack then draws a short trail. The centroid
+ * uses the full-resolution samples around the peak. An extended blob is left at the
+ * coarse position so a cloud knot does not pull the match.
+ */
+private fun refineStar(
+    samples: ShortArray,
+    width: Int,
+    height: Int,
+    coarseX: Int,
+    coarseY: Int,
+    score: Int,
+    dark: FloatArray?,
+): Star? {
+    val radius = 6
+    if (coarseX < radius || coarseY < radius || coarseX >= width - radius || coarseY >= height - radius) {
+        return Star(coarseX.toFloat(), coarseY.toFloat(), score)
+    }
+    var peak = Float.NEGATIVE_INFINITY
+    var peakX = coarseX
+    var peakY = coarseY
+    var border = 0f
+    var borderCount = 0
+    for (y in coarseY - radius..coarseY + radius) {
+        val row = y * width
+        for (x in coarseX - radius..coarseX + radius) {
+            val value = lightAt(samples, dark, row + x)
+            if (value > peak) {
+                peak = value
+                peakX = x
+                peakY = y
+            }
+            if (x == coarseX - radius || x == coarseX + radius || y == coarseY - radius || y == coarseY + radius) {
+                border += value
+                borderCount += 1
+            }
+        }
+    }
+    if (peak <= 0f || borderCount == 0) return Star(coarseX.toFloat(), coarseY.toFloat(), score)
+    val background = border / borderCount
+    val floor = background + (peak - background) * 0.35f
+    var weight = 0.0
+    var sumX = 0.0
+    var sumY = 0.0
+    var sumR2 = 0.0
+    for (y in peakY - radius..peakY + radius) {
+        if (y !in 0 until height) continue
+        val row = y * width
+        for (x in peakX - radius..peakX + radius) {
+            if (x !in 0 until width) continue
+            val value = lightAt(samples, dark, row + x) - floor
+            if (value <= 0f) continue
+            weight += value
+            sumX += value * x
+            sumY += value * y
+        }
+    }
+    if (weight <= 0.0) return Star(peakX.toFloat(), peakY.toFloat(), score)
+    val cx = (sumX / weight).toFloat()
+    val cy = (sumY / weight).toFloat()
+    for (y in peakY - radius..peakY + radius) {
+        if (y !in 0 until height) continue
+        val row = y * width
+        for (x in peakX - radius..peakX + radius) {
+            if (x !in 0 until width) continue
+            val value = lightAt(samples, dark, row + x) - floor
+            if (value <= 0f) continue
+            val dx = x - cx
+            val dy = y - cy
+            sumR2 += value * (dx * dx + dy * dy)
+        }
+    }
+    val radiusPx = kotlin.math.sqrt(sumR2 / weight)
+    if (radiusPx > 5.5) return null
+    return Star(cx, cy, score)
+}
+
+private fun lightAt(samples: ShortArray, dark: FloatArray?, index: Int): Float {
+    val light = rawSample(samples[index]).toFloat()
+    return if (dark != null && index < dark.size) light - dark[index] else light
 }
 
 /** Value at index [k] after an ascending sort. The array is reordered. */
@@ -305,21 +405,21 @@ fun translation(
     hintX: Int = 0,
     hintY: Int = 0,
     windowPx: Int = maxShiftPx,
-): Pair<Int, Int>? {
+): Pair<Float, Float>? {
     if (reference.size < 4 || current.size < 4) return null
-    val shiftsX = ArrayList<Int>()
-    val shiftsY = ArrayList<Int>()
-    val maxDistance = maxShiftPx.toLong() * maxShiftPx
+    val shiftsX = ArrayList<Float>()
+    val shiftsY = ArrayList<Float>()
+    val maxDistance = maxShiftPx.toFloat() * maxShiftPx
     for (star in current) {
-        var best = Long.MAX_VALUE
-        var bestX = 0
-        var bestY = 0
+        var best = Float.MAX_VALUE
+        var bestX = 0f
+        var bestY = 0f
         var found = false
         for (origin in reference) {
             val dx = star.x - origin.x
             val dy = star.y - origin.y
             if (abs(dx - hintX) > windowPx || abs(dy - hintY) > windowPx) continue
-            val distance = dx.toLong() * dx + dy.toLong() * dy
+            val distance = dx * dx + dy * dy
             if (distance <= maxDistance && distance < best) {
                 best = distance
                 bestX = dx
@@ -339,7 +439,7 @@ fun translation(
     val medianX = shiftsX[middle]
     val medianY = shiftsY[middle]
     val agreeing = shiftsX.indices.count { index ->
-        abs(shiftsX[index] - medianX) <= 8 && abs(shiftsY[index] - medianY) <= 8
+        abs(shiftsX[index] - medianX) <= 2.5f && abs(shiftsY[index] - medianY) <= 2.5f
     }
     if (agreeing < 4) return null
     return medianX to medianY

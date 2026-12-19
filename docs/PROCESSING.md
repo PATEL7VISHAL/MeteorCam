@@ -64,7 +64,7 @@ flowchart TD
     sub --> stars[Find star peaks]
     stars --> lock{Do they share one shift with the last good frame?}
     lock -->|Yes| place[Shift this frame onto the mean and remember the new star positions]
-    lock -->|No, and the gap is still short| hold[Add it at the last good shift. Do not move the star lock.]
+    lock -->|No, and the gap is still short| hold[Add it at the predicted sky shift. Do not move the star lock.]
     lock -->|No, and the gap is already too long| skip[Leave it out of the mean. It is still offered to the video.]
 ```
 
@@ -84,19 +84,19 @@ Dark frames themselves are averaged with alignment off. There are no stars to ma
 
 ### Star lock
 
-Stars are local peaks on a 4×4 binned copy of the frame, after the dark is removed. The brightest 30 peaks are kept.
+Stars are local peaks on a 4×4 binned copy of the frame, after the dark is removed. Each peak is then refined to a centroid on the full-resolution samples, because a 4-pixel grid rounds away the 1 or 2 pixel drift of a short exposure. Extended blobs are dropped so a cloud knot does not become a star. The brightest 30 remaining peaks are kept.
 
-The first frame that has at least four of those peaks becomes the reference, placed at shift 0. Each later frame is matched against the **last frame that matched**, not against the first frame of the night. The shift found is only the motion since that frame. It is added to the shift already applied, and the new peaks become the reference.
+The first frame that has at least four of those peaks becomes the reference, placed at shift 0. Each later frame is matched against the **last frame that matched**, not against the first frame of the night. The shift found is only the motion since that frame. It is added to the shift already applied, and the new peaks become the reference. The running total stays in fractions of a pixel; each frame is placed at the nearest whole pixel. Rounding every small step would throw the drift away.
 
 That matters on a tripod. The sky rotates. A lock taken on the first frame and never updated eventually disagrees across the picture, and a long tail of real frames would be rejected. Updating the lock each time a frame matches follows that rotation in small steps.
 
-A match is accepted when at least four peaks agree on one shift within 8 pixels, and that shift is within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap).
+A match is accepted when at least four peaks agree on one shift within 2.5 pixels, and that shift is within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap). On a phone lens this frame-to-frame shift is enough to follow the sky. A full rotation solve is not used.
 
 ### Meteors, and what is left out
 
 A meteor is a bright streak. It can dominate the peak list, so the frame no longer shares one shift with the stars. At 0.5 s the same meteor often covers several frames.
 
-Those frames are still added to the mean, at the **last shift that did match**, for about 15 seconds:
+Those frames are still added to the mean for about 15 seconds, placed where the recent star motion says the sky should be:
 
 | Shutter | Frames kept after the lock breaks |
 | --- | --- |
@@ -108,7 +108,7 @@ The star lock is not moved by those frames. The next clean frame can match the p
 
 If the unmatched run lasts longer than that 15 seconds (cloud, a covered lens, dawn), further frames are left out of the mean until a frame matches again. Leaving them in would smear the stars by the whole gap. Those frames are still sent to the timelapse. The session report counts only the ones actually left out of the stack.
 
-This does not lower the quality of frames that match. They are aligned the same way as before. The 15 second hold is the only place a frame enters the mean without a fresh star match, and it uses the shift that was already good.
+This does not lower the quality of frames that match. They are aligned the same way as before. The 15 second hold is the only place a frame enters the mean without a fresh star match, and it follows the last measured star motion so the held frames do not smear the stars.
 
 ### The still you see
 
