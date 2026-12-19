@@ -104,7 +104,7 @@ import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.formatBytes
 import com.meteorcam.session.stack.resolveDark
 
-private enum class Dial { SHUTTER, ISO, FOCUS }
+internal enum class Dial { SHUTTER, ISO, FOCUS }
 
 @Composable
 fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
@@ -186,7 +186,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     }
     // The dark check runs when the shutter is pressed, before any countdown, and returns the shutter and ISO it checked.
     fun missingDark(): Pair<Long, Int>? {
-        if (!settings.stackingEnabled) return null
+        if (!settings.astroEnabled || !settings.stackingEnabled) return null
         val meter = coordinator.viewMeter.value
         val plan = buildPlan(lockedCaptureSettings(settings, meter), camera).plan ?: return null
         val exposure = plan.exposureTimeNs ?: return null
@@ -273,7 +273,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 )
             }
             val captureStatus = when {
-                capturing && settings.stackingEnabled ->
+                capturing && settings.astroEnabled && settings.stackingEnabled ->
                     "${capture.captured} shot · ${capture.stackedFrames} stacked · ${capture.stackSkipped} skip"
                 capturing -> "Saving · ${formatDuration(capture.elapsedMs)}"
                 saving -> "Processing"
@@ -404,7 +404,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     budgetBytes = plan.storageBudgetBytes,
                     usableDiskBytes = disk,
                     keepAllRaw = settings.keepAllRaw,
-                    untilStop = settings.stackingEnabled && !settings.timelapseEnabled && settings.runChoice == RunChoice.UNTIL_STOP,
+                    untilStop = settings.astroEnabled && settings.stackingEnabled && !settings.timelapseEnabled && settings.runChoice == RunChoice.UNTIL_STOP,
                     bufferFrames = settings.processBufferFrames,
                     rawWidth = camera?.selectedRaw?.width ?: 0,
                     rawHeight = camera?.selectedRaw?.height ?: 0,
@@ -515,15 +515,17 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     RunChoice.QUICK_8 to "8",
                     RunChoice.MIN_1 to "1m",
                     RunChoice.MIN_3 to "3m",
+                    RunChoice.MIN_5 to "5m",
                     RunChoice.MIN_10 to "10m",
+                    RunChoice.MIN_20 to "20m",
                     RunChoice.MIN_30 to "30m",
                     RunChoice.MIN_60 to "60m",
                     RunChoice.UNTIL_STOP to "Until stop",
                 ).forEach { (choice, label) ->
                     RunPill(
                         label,
-                        (settings.stackingEnabled || settings.timelapseEnabled) && settings.runChoice == choice,
-                        !capturing && (settings.stackingEnabled || settings.timelapseEnabled),
+                        settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled) && settings.runChoice == choice,
+                        !capturing && settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled),
                     ) {
                         coordinator.updateSettings { it.copy(runChoice = choice) }
                     }
@@ -548,8 +550,8 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 iso = if (isoAuto) meter?.iso else settings.iso,
                 isoAuto = isoAuto,
                 analogIsoMax = camera?.maxAnalogIso,
-                stacking = settings.stackingEnabled,
-                timelapse = settings.timelapseEnabled,
+                stacking = settings.astroEnabled && settings.stackingEnabled,
+                timelapse = settings.astroEnabled && settings.timelapseEnabled,
                 intervalSeconds = if (settings.timelapseEnabled) {
                     val gap = timelapseGapMs(settings.timelapseFps, built.plan?.exposureTimeNs)
                     ((gap + 999L) / 1000L).toInt()
@@ -566,12 +568,22 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                SideControl("Astro", settings.stackingEnabled, !capturing) {
-                    coordinator.updateSettings { it.copy(stackingEnabled = !it.stackingEnabled) }
+                val astroOn = settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled)
+                SideControl("Astro", astroOn, !capturing) {
+                    coordinator.updateSettings {
+                        if (astroOn) {
+                            it.copy(astroEnabled = false)
+                        } else {
+                            it.copy(
+                                astroEnabled = true,
+                                stackingEnabled = it.stackingEnabled || !it.timelapseEnabled,
+                            )
+                        }
+                    }
                 }
                 val runProgress = if (capturing) {
                     captureProgress(
-                        astro = settings.stackingEnabled || settings.timelapseEnabled,
+                        astro = settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled),
                         frameCount = built.plan?.frameCount,
                         durationMs = built.plan?.durationMs,
                         captured = capture.captured,
@@ -651,6 +663,8 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             }
             if (more) {
                 val stackLine = when {
+                    !settings.astroEnabled ->
+                        "Astro is off. The shutter saves one normal frame."
                     settings.timelapseEnabled && settings.stackingEnabled ->
                         "Stack and timelapse, ${settings.timelapsePlaybackFps} frames play as one second"
                     settings.timelapseEnabled ->
@@ -664,8 +678,10 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 }
                 Text(stackLine, style = MaterialTheme.typography.bodySmall)
                 Text(
-                    if (!settings.stackingEnabled) {
+                    if (!settings.astroEnabled || (!settings.stackingEnabled && !settings.timelapseEnabled)) {
                         "Astro is off, so this shutter saves one JPEG."
+                    } else if (!settings.stackingEnabled) {
+                        "Stacking is off. This run is a timelapse only."
                     } else if (matchedDark != null) {
                         "Dark ${matchedDark.id} matches this lens, shutter, and ISO."
                     } else {
@@ -702,10 +718,32 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Stacking", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = settings.stackingEnabled,
+                        onCheckedChange = { checked ->
+                            coordinator.updateSettings {
+                                it.copy(
+                                    stackingEnabled = checked,
+                                    astroEnabled = if (!checked && !it.timelapseEnabled) false else it.astroEnabled,
+                                )
+                            }
+                        },
+                        enabled = !capturing,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Timelapse", style = MaterialTheme.typography.bodyMedium)
                     Switch(
                         checked = settings.timelapseEnabled,
-                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(timelapseEnabled = checked) } },
+                        onCheckedChange = { checked ->
+                            coordinator.updateSettings {
+                                it.copy(
+                                    timelapseEnabled = checked,
+                                    astroEnabled = if (!checked && !it.stackingEnabled) false else it.astroEnabled,
+                                )
+                            }
+                        },
                         enabled = !capturing,
                     )
                 }
@@ -745,9 +783,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Keep every RAW")
                     Switch(
-                        checked = settings.keepAllRaw && settings.stackingEnabled,
+                        checked = settings.keepAllRaw && settings.astroEnabled && settings.stackingEnabled,
                         onCheckedChange = { checked -> coordinator.updateSettings { it.copy(keepAllRaw = checked) } },
-                        enabled = !capturing && settings.stackingEnabled,
+                        enabled = !capturing && settings.astroEnabled && settings.stackingEnabled,
                     )
                 }
                 Text("Processing buffer", style = MaterialTheme.typography.labelLarge)
@@ -913,7 +951,7 @@ private fun ColumnScope.Controls(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun ActiveRuler(
+internal fun ActiveRuler(
     dial: Dial,
     capturing: Boolean,
     exposureMin: Long?,
@@ -1143,7 +1181,7 @@ private fun SideControl(label: String, on: Boolean, enabled: Boolean, onClick: (
 }
 
 @Composable
-private fun RowScope.DialColumn(label: String, value: String, selected: Boolean, auto: Boolean, onSelect: () -> Unit) {
+internal fun RowScope.DialColumn(label: String, value: String, selected: Boolean, auto: Boolean, onSelect: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Column(
         Modifier
@@ -1174,7 +1212,7 @@ private fun RowScope.DialColumn(label: String, value: String, selected: Boolean,
 }
 
 @Composable
-private fun RunPill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun RunPill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Text(
         text = label,
@@ -1202,7 +1240,7 @@ private fun withLens(current: com.meteorcam.session.model.UserSettings, lens: co
     )
 
 @Composable
-private fun PresetButton(
+internal fun PresetButton(
     presets: List<QuickPreset>,
     enabled: Boolean,
     isActive: (QuickPreset) -> Boolean,
@@ -1210,6 +1248,7 @@ private fun PresetButton(
     camera: com.meteorcam.session.model.CameraCapability?,
     onSave: () -> Unit,
     onDelete: (QuickPreset) -> Unit,
+    allowSave: Boolean = true,
 ) {
     var open by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
@@ -1237,6 +1276,7 @@ private fun PresetButton(
             onDismissRequest = { open = false },
             modifier = Modifier.heightIn(max = 440.dp),
         ) {
+            if (allowSave) {
             androidx.compose.material3.DropdownMenuItem(
                 modifier = Modifier.heightIn(min = 36.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -1246,6 +1286,7 @@ private fun PresetButton(
                     onSave()
                 },
             )
+            }
             val sections = listOf(
                 GROUP_CUSTOM to "My presets",
                 com.meteorcam.session.analysis.GROUP_SCENE to "Sky scenes",
@@ -1290,7 +1331,7 @@ private fun PresetButton(
                                 }
                             }
                         },
-                        trailingIcon = if (group == GROUP_CUSTOM) {
+                        trailingIcon = if (allowSave && group == GROUP_CUSTOM) {
                             {
                                 Text(
                                     "✕",

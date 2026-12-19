@@ -241,19 +241,23 @@ class CameraEngine(
         settings: UserSettings,
         zone: ZoneId,
         darkFrameCount: Int? = null,
+        darkWarmupFrames: Int = 0,
     ): CaptureRunResult {
         val built = buildPlan(settings, camera)
         val builtPlan = built.plan ?: return CaptureRunResult.NotStarted(built.reason ?: "Capture was not started.")
+        val warmup = darkWarmupFrames.coerceIn(0, 50)
         val plan = if (darkFrameCount == null) {
             builtPlan
         } else {
             builtPlan.copy(
-                frameCount = darkFrameCount,
+                frameCount = darkFrameCount + warmup,
                 durationMs = null,
                 integrateAsDark = true,
                 keepAllRaw = false,
                 saveJpeg = false,
                 timelapseEnabled = false,
+                stackingEnabled = true,
+                warmupFrames = warmup,
             )
         }
         stopRequested = false
@@ -317,7 +321,11 @@ class CameraEngine(
             }
             val calibrationNote = when {
                 plan.integrateAsDark ->
-                    "This session builds a master dark. Frames are averaged and the source images are not saved."
+                    if (plan.warmupFrames > 0) {
+                        "This session builds a master dark. The first ${plan.warmupFrames} frames warm the sensor and are left out. Later frames are averaged and the source images are not saved."
+                    } else {
+                        "This session builds a master dark. Frames are averaged and the source images are not saved."
+                    }
                 !plan.stackingEnabled && plan.timelapseEnabled ->
                     "Timelapse only. Each frame is saved into the video and is not stacked or dark-subtracted."
                 !plan.stackingEnabled ->
@@ -1254,7 +1262,9 @@ class CameraEngine(
                 notes += "Image timestamp ${image.timestamp} did not match the sensor timestamp $sensorTs."
             }
             val primaryJpeg = image.format == ImageFormat.JPEG
-            val queued = if (primaryJpeg) true else queueForStack(image, worker, notes)
+            val warmup = plan.integrateAsDark && sequence <= plan.warmupFrames
+            if (warmup) notes += "Warm-up frame. It is not part of the master dark."
+            val queued = if (primaryJpeg || warmup) true else queueForStack(image, worker, notes)
             val jpegTimestamp = sensorTs ?: image.timestamp
             val writeDng = !primaryJpeg && plan.keepAllRaw && !plan.integrateAsDark
             val dngPath = sessionDir.resolve(SessionLayout.RAW_DIR).resolve(rawFileName(sequence))

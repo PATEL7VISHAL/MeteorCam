@@ -461,7 +461,9 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
     if (settings.saveJpeg && !jpegSupported) {
         return PlanBuild(reason = "RAW plus JPEG was probed as unsupported on this camera.")
     }
-    val singleShot = !settings.stackingEnabled && !settings.timelapseEnabled
+    val stacking = settings.astroEnabled && settings.stackingEnabled
+    val timelapse = settings.astroEnabled && settings.timelapseEnabled
+    val singleShot = !stacking && !timelapse
     if (settings.storageBudgetBytes < 1_000_000L) {
         return PlanBuild(reason = "The storage budget is below 1 MB.")
     }
@@ -469,10 +471,10 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
         return PlanBuild(reason = "Unknown run length.")
     }
     val frameCount = when {
-        !settings.stackingEnabled && !settings.timelapseEnabled -> 1
+        singleShot -> 1
         else -> RunChoice.frameCount(settings.runChoice)
     }
-    val duration = if (!settings.stackingEnabled && !settings.timelapseEnabled) {
+    val duration = if (singleShot) {
         null
     } else {
         RunChoice.durationMs(settings.runChoice)
@@ -490,11 +492,11 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
             frameCount = frameCount,
             storageBudgetBytes = settings.storageBudgetBytes,
             saveJpeg = settings.saveJpeg || (singleShot && jpegSupported),
-            keepAllRaw = settings.keepAllRaw && settings.stackingEnabled,
+            keepAllRaw = settings.keepAllRaw && stacking,
             processBufferFrames = com.meteorcam.session.stack.clampBufferFrames(settings.processBufferFrames),
             galleryRelativePath = com.meteorcam.session.model.GalleryLocation.sanitize(settings.galleryRelativePath),
-            stackingEnabled = settings.stackingEnabled,
-            timelapseEnabled = settings.timelapseEnabled,
+            stackingEnabled = stacking,
+            timelapseEnabled = timelapse,
             timelapseFps = settings.timelapseFps.coerceIn(0, 8),
             timelapsePlaybackFps = settings.timelapsePlaybackFps.coerceIn(1, 60),
         ),

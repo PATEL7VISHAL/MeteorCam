@@ -417,7 +417,7 @@ class CaptureCoordinator(private val context: Context) {
                 budgetBytes = plan.storageBudgetBytes,
                 usableDiskBytes = _diskBytes.value,
                 keepAllRaw = plan.keepAllRaw,
-                untilStop = settings.stackingEnabled && !settings.timelapseEnabled && settings.runChoice == RunChoice.UNTIL_STOP,
+                untilStop = plan.stackingEnabled && !plan.timelapseEnabled && settings.runChoice == RunChoice.UNTIL_STOP,
                 bufferFrames = plan.processBufferFrames,
                 rawWidth = raw?.width ?: 0,
                 rawHeight = raw?.height ?: 0,
@@ -436,23 +436,37 @@ class CaptureCoordinator(private val context: Context) {
 
     private val _lastLight = MutableStateFlow<Pair<Long, Int>?>(null)
 
-    fun requestDarkCapture(frameCount: Int) {
+    fun requestDarkCapture(
+        frameCount: Int,
+        exposureNs: Long? = null,
+        iso: Int? = null,
+        warmupFrames: Int = 0,
+    ) {
         if (_capture.value.phase == EnginePhase.CAPTURING || pending.get() != null) return
         if (frameCount !in 1..300) {
             _capture.value = _capture.value.copy(message = "A dark uses between 1 and 300 frames.")
             return
         }
+        if (warmupFrames !in 0..50) {
+            _capture.value = _capture.value.copy(message = "Warm-up uses between 0 and 50 frames.")
+            return
+        }
         val camera = selectedCamera()
         val live = _settings.value
         val meter = _viewMeter.value
-        val needsMeter = shutterFollowsScene(live) || isoFollowsScene(live)
+        val chosen = if (exposureNs != null && iso != null) {
+            lockIso(lockShutter(live, exposureNs), iso)
+        } else {
+            live
+        }
+        val needsMeter = exposureNs == null && (shutterFollowsScene(chosen) || isoFollowsScene(chosen))
         if (needsMeter && meter == null) {
             _capture.value = _capture.value.copy(message = "The viewfinder has not metered the scene yet.")
             return
         }
         // A covered lens drives the meter to a different shutter and ISO, so auto values come from the last light capture.
         val last = _lastLight.value
-        var base = live
+        var base = chosen
         if (needsMeter) {
             if (last == null) {
                 _capture.value = _capture.value.copy(
@@ -480,7 +494,7 @@ class CaptureCoordinator(private val context: Context) {
         val frameBytes = measuredBytes
             ?: if (raw != null) com.meteorcam.session.analysis.assumedRawBytes(raw.width, raw.height) else 0L
         val space = sessionSpace(
-            frameCount = frameCount,
+            frameCount = frameCount + warmupFrames,
             durationMs = null,
             pipelineLowerBoundNs = maxOf(exposure, raw?.minFrameDurationNs ?: 0L) + (raw?.stallDurationNs ?: 0L),
             measuredIntervalNs = measured?.sensorIntervalNs,
@@ -498,7 +512,7 @@ class CaptureCoordinator(private val context: Context) {
             _capture.value = _capture.value.copy(message = space.reason)
             return
         }
-        pending.set(PendingCapture(camera, settings, darkFrameCount = frameCount))
+        pending.set(PendingCapture(camera, settings, darkFrameCount = frameCount, darkWarmupFrames = warmupFrames))
         context.startForegroundService(Intent(context, CaptureService::class.java))
     }
 
@@ -507,7 +521,13 @@ class CaptureCoordinator(private val context: Context) {
         scope.launch {
             val ready = try {
                 mutex.withLock {
-                    val result = engine.runCapture(job.camera, job.settings, ZoneId.systemDefault(), job.darkFrameCount)
+                    val result = engine.runCapture(
+                        job.camera,
+                        job.settings,
+                        ZoneId.systemDefault(),
+                        job.darkFrameCount,
+                        job.darkWarmupFrames,
+                    )
                     if (result is CaptureRunResult.Ready) {
                         _saving.value = true
                         _capture.value = _capture.value.copy(phase = EnginePhase.PREVIEW, message = "Processing")
@@ -618,6 +638,7 @@ class CaptureCoordinator(private val context: Context) {
         val camera: CameraCapability,
         val settings: UserSettings,
         val darkFrameCount: Int?,
+        val darkWarmupFrames: Int = 0,
     )
 }
 

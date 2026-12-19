@@ -56,17 +56,21 @@ object RunChoice {
     const val QUICK_8 = "8 frames"
     const val MIN_1 = "1 minute"
     const val MIN_3 = "3 minutes"
+    const val MIN_5 = "5 minutes"
     const val MIN_10 = "10 minutes"
+    const val MIN_20 = "20 minutes"
     const val MIN_30 = "30 minutes"
     const val MIN_60 = "60 minutes"
     const val UNTIL_STOP = "Until stop"
 
-    val all: List<String> = listOf(QUICK_8, MIN_1, MIN_3, MIN_10, MIN_30, MIN_60, UNTIL_STOP)
+    val all: List<String> = listOf(QUICK_8, MIN_1, MIN_3, MIN_5, MIN_10, MIN_20, MIN_30, MIN_60, UNTIL_STOP)
 
     fun durationMs(choice: String): Long? = when (choice) {
         MIN_1 -> 60_000L
         MIN_3 -> 3 * 60_000L
+        MIN_5 -> 5 * 60_000L
         MIN_10 -> 10 * 60_000L
+        MIN_20 -> 20 * 60_000L
         MIN_30 -> 30 * 60_000L
         MIN_60 -> 60 * 60_000L
         else -> null
@@ -146,7 +150,12 @@ data class UserSettings(
     val galleryRelativePath: String = GalleryLocation.DEFAULT,
     /** Seconds to wait after the shutter is pressed. 0 starts immediately. */
     val shutterDelaySeconds: Int = 0,
-    /** Astro stacking. On by default. Off saves one JPEG and skips the dark. */
+    /**
+     * Master switch on the camera screen. Off means a single normal capture,
+     * even if stacking or timelapse is still selected in the options.
+     */
+    val astroEnabled: Boolean = true,
+    /** Astro stacking. On by default. Off skips the stack and the dark. Timelapse can still run. */
     val stackingEnabled: Boolean = true,
     val timelapseEnabled: Boolean = true,
     val timelapseFrameCount: Int = 30,
@@ -179,7 +188,7 @@ data class CapturePlan(
     val processBufferFrames: Int = 3,
     val integrateAsDark: Boolean = false,
     val galleryRelativePath: String = GalleryLocation.DEFAULT,
-    /** Astro stack. Off captures one JPEG and does not subtract a dark. */
+    /** Astro stack. Off skips the stack and the dark. A timelapse can still run. */
     val stackingEnabled: Boolean = true,
     val timelapseEnabled: Boolean = false,
     /** Extra wait after each timelapse frame. Older plans used this. New runs use [timelapseFps]. */
@@ -188,6 +197,8 @@ data class CapturePlan(
     val timelapseFps: Int = 1,
     /** Captured frames packed into one second of the finished video. */
     val timelapsePlaybackFps: Int = 10,
+    /** Frames captured before a dark and left out of the master. */
+    val warmupFrames: Int = 0,
 )
 
 @Serializable

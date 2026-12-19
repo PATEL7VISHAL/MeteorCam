@@ -138,6 +138,27 @@ class CameraScaleTest {
         assertEquals(24, settings.timelapsePlaybackFps)
         assertTrue(settings.captureSoundEnabled)
         assertTrue(settings.stackingEnabled)
+        assertTrue(settings.astroEnabled)
+    }
+
+    @Test
+    fun astroOffKeepsASingleFrameEvenIfStackAndTimelapseAreSelected() {
+        val camera = lens("OFF")
+        val plan = buildPlan(
+            UserSettings(cameraId = "0", astroEnabled = false, stackingEnabled = true, timelapseEnabled = true),
+            camera,
+        ).plan!!
+        assertEquals(1, plan.frameCount)
+        assertFalse(plan.stackingEnabled)
+        assertFalse(plan.timelapseEnabled)
+    }
+
+    @Test
+    fun fiveAndTwentyMinuteRunsHaveADuration() {
+        assertEquals(5 * 60_000L, RunChoice.durationMs(RunChoice.MIN_5))
+        assertEquals(20 * 60_000L, RunChoice.durationMs(RunChoice.MIN_20))
+        assertTrue(RunChoice.MIN_5 in RunChoice.all)
+        assertTrue(RunChoice.MIN_20 in RunChoice.all)
     }
 
     @Test
