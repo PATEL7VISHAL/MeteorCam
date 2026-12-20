@@ -34,14 +34,14 @@ flowchart TD
     copy --> queue{Processing queue has room?}
     queue -->|No| drop[That frame is left out of the stack and the video. Capture continues.]
     queue -->|Yes| both[Same samples go to the video path and the stack]
-    both --> video[Grade, then encode one video frame]
-    both --> stack[Subtract dark, align stars, add to the mean]
+    both --> video[Bin, GPU crisp grade, then encode one video frame]
+    both --> stack[CPU: subtract dark, align stars, add to the mean]
     run --> stop[Duration, frame count, disk, or the user stops it]
     stop --> files[Write the mean, the preview JPEG, the video, and the report]
     files --> gallery[Copy JPEG and video to DCIM/MeteorCam]
 ```
 
-A run does not wait for the stack to finish before asking the camera for the next frame. The camera keeps exposing. A small queue (default 3 frames) holds copies for processing. If that queue is full, the new frame is not processed and capture continues. That is a performance drop, counted separately from a camera failure.
+A run does not wait for the stack to finish before asking the camera for the next frame. The camera keeps exposing. A small queue (default 3 frames) holds copies for processing. If that queue is full, the new frame is not processed and capture continues. That is a performance drop, counted separately from a camera failure. On a full-size RAW the queue is shortened when the requested length would not fit in the heap beside the stack, the dark, and the video buffers. A shorter queue can drop a late frame. That is preferred to running out of memory and losing the rest of the stack and the video.
 
 With **Keep every RAW** off, which is the normal mode, the RAW file is never written. The samples live in memory until the stack and the video have taken them, then they are released. The session folder’s `raw/` directory stays empty. Turn Keep every RAW on only when you want the DNG files afterwards. That mode can also refuse a long run when the disk budget cannot hold every DNG.
 
@@ -88,9 +88,13 @@ Stars are local peaks on a 4×4 binned copy of the frame, after the dark is remo
 
 The first frame that has at least four of those peaks becomes the reference, placed at shift 0. Each later frame is matched against the **last frame that matched**, not against the first frame of the night. The shift found is only the motion since that frame. It is added to the shift already applied, and the new peaks become the reference. The running total stays in fractions of a pixel; each frame is placed at the nearest whole pixel. Rounding every small step would throw the drift away.
 
-That matters on a tripod. The sky rotates. A lock taken on the first frame and never updated eventually disagrees across the picture, and a long tail of real frames would be rejected. Updating the lock each time a frame matches follows that rotation in small steps.
+That matters on a tripod. The sky both drifts and turns. A lock taken on the first frame and never updated eventually disagrees across the picture, and a long tail of real frames would be rejected. Updating the lock each time a frame matches follows that motion in small steps.
 
-A match is accepted when at least four peaks agree on one shift within 2.5 pixels, and that shift is within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap). On a phone lens this frame-to-frame shift is enough to follow the sky. A full rotation solve is not used.
+A match is accepted when at least four peaks agree on one shift within 2.5 pixels, and that shift is within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap). Star detection itself does not need a rotation model: each peak is a local centroid.
+
+After the shift is known, a shutter of 2 s or longer also measures the small turn since the last lock. The turn is added up across the session. While that total would move a corner star by less than about 0.75 pixel, the frame is still placed with the fast whole-pixel shift. Past that, the frame is resampled with the accumulated turn so edge stars stay points. The resample reads only pixels of the same Bayer colour, two pixels apart, so the colour filter is not mixed. A meteor hold follows the predicted shift and the predicted turn.
+
+A shutter shorter than 2 s, including 0.5 s, still subtracts the dark and still locks each frame to the last matched stars. The turn across that short exposure is small, so the frame is placed with the whole-pixel shift only. Skipping the full-frame resample keeps the stack on the next exposure and leaves stars as points.
 
 ### Meteors, and what is left out
 
@@ -112,20 +116,23 @@ This does not lower the quality of frames that match. They are aligned the same 
 
 ### The still you see
 
-At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the same grader used for the video, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it.
+At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. The preview does not use the GPU path.
 
 ## Timelapse
 
 The video is not the stack played back. Every queued RAW frame is offered to the video, including frames the stack refuses. Order is kept.
 
+The live split is hybrid: stacking stays on the CPU, and the timelapse crisp grade runs on the GPU when the phone can open a GLES 3.1 compute context. If that context fails, the same crisp grade falls back to the CPU. The two paths share the RAW copy and then run at the same time, so a frame is kept up when the slower of the two finishes before the next exposure.
+
 ```mermaid
 flowchart LR
-    raw[RAW frame] --> grade[Grade thread]
+    raw[RAW frame] --> stack[CPU stack thread]
+    raw --> grade[Grade thread: bin on CPU, crisp grade on GPU]
     grade --> enc[Encode thread]
     enc --> mp4[H.264 file]
 ```
 
-Two threads, each with a short queue. Grading and encoding overlap. If the grade queue cannot take a frame within 100 ms, that frame is missing from the video only. The stack and the camera continue. The report counts those misses. On the half-hour runs checked so far, that count was zero.
+Two video threads, each with a short queue. Grading and encoding overlap. If the grade queue cannot take a frame within 40 ms while stacking is on, that frame is missing from the video only. The stack and the camera continue. The report counts those misses.
 
 ### Capture pace and playback
 
@@ -140,11 +147,17 @@ While stacking is on, capture pace does not slow the camera in order to suit the
 
 Before encoding, each RAW frame is turned into an upright colour image:
 
-1. One pixel per 2×2 Bayer group, so the video is about half the sensor width and height.
+1. One pixel per 2×2 Bayer group, so the video is about half the sensor width and height. On the Pixel 6a that is 2016×1512 before rotation, then 1512×2016 in the file.
 2. The master dark, if any, is removed, and the sensor black level is removed.
 3. A short rolling average mixes this frame with the last few, to cut noise. At 1 s or shorter the window is 6 frames. At 2 s it is 4, at 4 s it is 3, otherwise 2. Stars barely move across that window. A meteor that exists in only one exposure is dimmer in the video than in the stack, because the video is averaging neighbours and the stack is not.
-4. The grader lifts the sky to a dark blue, flattens vignetting, and keeps star cores sharp. Noise and colour estimates are carried from frame to frame so the clip does not flicker.
+4. The grader lifts the sky to a dark blue, flattens vignetting, and keeps star cores sharp. Noise and colour estimates are carried from frame to frame so the clip does not flicker. The stack preview uses the stronger still grade on the CPU, including the wide sky blur and the colour blur. The video keeps the background flatten, the tone curve, and one sky blur, and leaves the extra wide and colour blurs to the still. Grid measure, noise, and star balance stay on the CPU. Flatten, the sky blur, and the tone curve run as GLES compute on the GPU. If the GPU path cannot start, the same crisp math runs on the CPU.
+
+The stack and the video share one copy of each RAW frame and one master dark. Each path subtracts that dark while it reads the pixels. A separate subtracted copy is not built: it would add another full-size float frame for every queued exposure, and both paths still have to read every pixel. When stacking is on, the same dark is removed from the video. A timelapse with stacking off still uses a matching dark when one exists.
+
+The video grader reuses one set of working buffers for the whole run, including the GPU context and a three-slot pixel ring. Allocating those planes again for every 0.5 s frame filled the heap, and then both the stack and the video lost frames. Finished RAW copies are reused the same way, and only one spare copy is kept. The hot-pixel mask is packed to one bit per pixel and measured from the dark without a second full-size scratch frame. After the last frame, the GPU context, the video encoder, the video buffers, and the stack’s working counts are released before the preview is graded. The preview workspace does not keep a pixel ring.
 5. The first frame is graded and then discarded. It only primes those estimates. It is not in the file.
+
+The phone benchmark times this same timelapse path: reused buffers, crisp grade, and the GPU when it is available. An older stored benchmark that still timed the CPU still grade will keep warning until the benchmark is run again.
 
 The encoder is H.264. A failure to encode leaves the file unfinished and does not stop the capture. The file is written under the session, then copied to `DCIM/MeteorCam`. If a file of that name already exists, the gallery copy gets a ` (1)` suffix.
 
@@ -200,11 +213,13 @@ The values live as the defaults of `UserSettings` in `core/session/src/main/kotl
 
 | You want to change | Look at |
 | --- | --- |
-| How long a meteor is kept, or how a shift is accepted | `core/session/.../stack/StackMath.kt` (`RunningStack`, `translation`, `unalignedKeepFrames`) |
+| How long a meteor is kept, or how a shift or sky turn is accepted | `core/session/.../stack/StackMath.kt` (`RunningStack`, `translation`, `rotationStep`, `unalignedKeepFrames`, `applyFieldRotation`) |
 | Which dark is selected | `selectDark` / `resolveDark` in the same file |
 | Sky colour, noise smoothing, the look of the JPEG and the video | `core/session/.../stack/AstroToner.kt` (`astroGrade`, `TemporalMean`) |
+| GPU crisp grade for the timelapse, and the CPU fallback | `core/camera/.../stack/GpuCrispGrade.kt`, called from `binnedFramePixels` |
 | How many frames the queue holds, and the text of the report | `CameraEngine.kt` in `core/camera`, and `processBufferFrames` on `UserSettings` |
 | Video queues, and when a frame is missing from the file only | `core/camera/.../stack/TimelapsePipeline.kt` |
+| Phone benchmark used by the shutter warning | `core/camera/.../benchmark/PhoneProbe.kt` |
 | H.264 encoding | `TimelapseEncoder.kt` |
 | Capture pace versus shutter | `timelapseGapMs` in `core/session/.../analysis/Analysis.kt` |
 | First-launch controls | `UserSettings` in `Models.kt` |

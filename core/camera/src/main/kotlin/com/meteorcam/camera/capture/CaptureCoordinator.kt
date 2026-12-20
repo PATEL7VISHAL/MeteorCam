@@ -540,7 +540,7 @@ class CaptureCoordinator(private val context: Context) {
                         if (pending.get() == null && _capture.value.phase != EnginePhase.CAPTURING) {
                             engine.releaseCamera()
                         }
-                    } else if (camera != null && pending.get() == null) {
+                    } else if (result !is CaptureRunResult.Ready && camera != null && pending.get() == null) {
                         val error = engine.startPreview(camera, _settings.value)
                         if (error != null && pending.get() == null && _capture.value.phase != EnginePhase.CAPTURING) {
                             _capture.value = _capture.value.copy(phase = EnginePhase.IDLE, message = error)
@@ -553,13 +553,6 @@ class CaptureCoordinator(private val context: Context) {
                 }
             } finally {
                 context.stopService(Intent(context, CaptureService::class.java))
-            }
-            if (ready is CaptureRunResult.Ready &&
-                _capture.value.phase != EnginePhase.PREVIEW &&
-                _capture.value.phase != EnginePhase.CAPTURING &&
-                pending.get() == null
-            ) {
-                startPreview()
             }
             if (ready is CaptureRunResult.NotStarted) refreshFiles()
             if (ready is CaptureRunResult.Ready) {
@@ -576,6 +569,12 @@ class CaptureCoordinator(private val context: Context) {
                     }
                 } finally {
                     _saving.value = false
+                    if (_hostVisible.value &&
+                        pending.get() == null &&
+                        _capture.value.phase != EnginePhase.CAPTURING
+                    ) {
+                        startPreview()
+                    }
                 }
             }
         }

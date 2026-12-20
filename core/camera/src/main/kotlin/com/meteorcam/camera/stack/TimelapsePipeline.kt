@@ -1,13 +1,12 @@
 package com.meteorcam.camera.stack
 
-import android.graphics.Bitmap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Two-stage timelapse path: a grading thread turns RAW frames into bitmaps and an encoding thread feeds the video.
+ * Two-stage timelapse path: a grading thread turns RAW frames into pixels and an encoding thread feeds the video.
  * The stages overlap, so the rate is set by the slower stage instead of the sum of both.
  *
  * Each stage has one thread and one FIFO queue, so frames reach the video in capture order.
@@ -16,13 +15,14 @@ import java.util.concurrent.atomic.AtomicInteger
  * [offer] and [finish] must be called from the same thread, one after the other.
  */
 internal class TimelapsePipeline(
-    private val makeFrame: (ShortArray) -> Bitmap?,
-    private val encodeFrame: (Bitmap) -> Unit,
+    private var makeFrame: ((ShortArray) -> GradedFrame?)?,
+    private var encodeFrame: ((GradedFrame) -> Unit)?,
+    private var onConsumed: (ShortArray) -> Unit = {},
     rawQueue: Int = 2,
-    bitmapQueue: Int = 2,
+    pixelQueue: Int = 2,
 ) {
     private val raw = ArrayBlockingQueue<ShortArray>(rawQueue)
-    private val ready = ArrayBlockingQueue<Bitmap>(bitmapQueue)
+    private val ready = ArrayBlockingQueue<GradedFrame>(pixelQueue)
     private val closing = AtomicBoolean(false)
     private val gradeDone = AtomicBoolean(false)
     private val dropped = AtomicInteger(0)
@@ -57,8 +57,11 @@ internal class TimelapsePipeline(
         val deadline = System.currentTimeMillis() + timeoutMs
         gradeThread.join(timeoutMs)
         encodeThread.join((deadline - System.currentTimeMillis()).coerceAtLeast(1_000L))
-        // Anything a stuck stage never took is released so no bitmap is leaked.
-        while (true) ready.poll()?.recycle() ?: break
+        while (true) ready.poll() ?: break
+        // Drop the grade closure so its full-size buffers can be collected before the stack preview is built.
+        makeFrame = null
+        encodeFrame = null
+        onConsumed = {}
     }
 
     private fun gradeLoop() {
@@ -69,16 +72,17 @@ internal class TimelapsePipeline(
                     if (closing.get() && raw.isEmpty()) break
                     continue
                 }
-                val bitmap = try {
-                    makeFrame(frame)
+                val graded = try {
+                    makeFrame?.invoke(frame)
                 } catch (error: Throwable) {
                     failures.incrementAndGet()
                     android.util.Log.e("MeteorCam", "Timelapse frame was skipped", error)
                     null
+                } finally {
+                    onConsumed(frame)
                 } ?: continue
                 // The encoder always keeps draining, so this wait ends. A long wait means it is stuck, and the frame is dropped.
-                if (!ready.offer(bitmap, 30, TimeUnit.SECONDS)) {
-                    bitmap.recycle()
+                if (!ready.offer(graded, 30, TimeUnit.SECONDS)) {
                     dropped.incrementAndGet()
                 }
             }
@@ -89,17 +93,16 @@ internal class TimelapsePipeline(
 
     private fun encodeLoop() {
         while (true) {
-            val bitmap = ready.poll(50, TimeUnit.MILLISECONDS)
-            if (bitmap == null) {
+            val graded = ready.poll(50, TimeUnit.MILLISECONDS)
+            if (graded == null) {
                 if (gradeDone.get() && ready.isEmpty()) break
                 continue
             }
             try {
-                encodeFrame(bitmap)
+                encodeFrame?.invoke(graded)
             } catch (error: Throwable) {
                 failures.incrementAndGet()
                 android.util.Log.e("MeteorCam", "Timelapse frame could not be encoded", error)
-                bitmap.recycle()
             }
         }
     }

@@ -28,7 +28,7 @@ import com.meteorcam.camera.inspect.awbModeFromName
 import com.meteorcam.camera.stack.StackWorker
 import com.meteorcam.camera.stack.TimelapseEncoder
 import com.meteorcam.camera.stack.levelScaleFor
-import com.meteorcam.camera.stack.binnedFrameBitmap
+import com.meteorcam.camera.stack.binnedFramePixels
 import com.meteorcam.camera.stack.copyRawSamples
 import com.meteorcam.camera.stack.writeStackPreview
 import com.meteorcam.session.analysis.analyzeFrames
@@ -60,12 +60,15 @@ import com.meteorcam.session.model.StopReasons
 import com.meteorcam.session.model.StorageSummary
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
+import com.meteorcam.session.stack.safeBufferFrames
+import com.meteorcam.session.stack.applyFieldRotation
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.stack.cropFloats
 import com.meteorcam.session.stack.cropRectFor
 import com.meteorcam.session.stack.resolveDark
 import com.meteorcam.session.model.openCameraId
 import com.meteorcam.session.storage.MeteorStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
@@ -268,6 +271,7 @@ class CameraEngine(
         var darkSubtracted = false
         var encoder: TimelapseEncoder? = null
         var keepDevice = false
+        System.gc()
         try {
             val opened = ensureCamera(openCameraId(plan.cameraId))
             selectLens(camera)
@@ -295,7 +299,7 @@ class CameraEngine(
             activeCrop = cropRectFor(raw.width, raw.height, camera.cropFactor)
             val outWidth = activeCrop?.width ?: raw.width
             val outHeight = activeCrop?.height ?: raw.height
-            val darkMatch = if (plan.integrateAsDark || !plan.stackingEnabled) {
+            val darkMatch = if (plan.integrateAsDark || (!plan.stackingEnabled && !plan.timelapseEnabled)) {
                 null
             } else {
                 resolveDark(
@@ -327,7 +331,11 @@ class CameraEngine(
                         "This session builds a master dark. Frames are averaged and the source images are not saved."
                     }
                 !plan.stackingEnabled && plan.timelapseEnabled ->
-                    "Timelapse only. Each frame is saved into the video and is not stacked or dark-subtracted."
+                    if (darkRecord != null && darkSamples != null) {
+                        "Timelapse only. Master dark ${darkRecord.id} is removed from each video frame. Frames are not stacked."
+                    } else {
+                        "Timelapse only. Each frame is saved into the video and is not stacked. No matching master dark was applied."
+                    }
                 !plan.stackingEnabled ->
                     "Astro stacking is off. One JPEG is saved and a dark is not used."
                 darkRecord == null ->
@@ -365,14 +373,19 @@ class CameraEngine(
                     else -> 2
                 },
             )
-            val makeTimelapseFrame: ((ShortArray) -> android.graphics.Bitmap?)? = if (videoEncoder == null) {
+            val gradeWorkspace = if (videoEncoder == null) {
+                null
+            } else {
+                com.meteorcam.camera.stack.TimelapseWorkspace(outWidth / 2, outHeight / 2)
+            }
+            val makeTimelapseFrame: ((ShortArray) -> com.meteorcam.camera.stack.GradedFrame?)? = if (videoEncoder == null) {
                 null
             } else {
                 { samples ->
                     // The first frame primes the noise and colour estimates, so it is graded but not put in the video.
                     val warmUp = !gradePrimed
                     gradePrimed = true
-                    val frame = binnedFrameBitmap(
+                    val frame = binnedFramePixels(
                         samples,
                         outWidth,
                         outHeight,
@@ -384,44 +397,63 @@ class CameraEngine(
                         smoothing = gradeSmoothing,
                         temporal = gradeTemporal,
                         crisp = true,
+                        workspace = gradeWorkspace,
                     )
                     if (warmUp && frame != null && plan.frameCount?.let { it > 2 } != false) {
-                        frame.recycle()
                         null
                     } else {
                         frame
                     }
                 }
             }
-            val encodeTimelapseFrame: ((android.graphics.Bitmap) -> Unit)? = if (videoEncoder == null) {
+            val encodeTimelapseFrame: ((com.meteorcam.camera.stack.GradedFrame) -> Unit)? = if (videoEncoder == null) {
                 null
             } else {
-                { bitmap ->
-                    try {
-                        if (!posterSaved && !useStack) {
-                            val preview = dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg")
+                { frame ->
+                    if (!posterSaved && !useStack) {
+                        val preview = dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg")
+                        val bitmap = frame.toBitmap()
+                        try {
                             store.writeAtomically(preview) { output ->
                                 bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output)
                             }
-                            posterSaved = true
+                        } finally {
+                            bitmap.recycle()
                         }
-                        videoEncoder.add(bitmap)
-                    } finally {
-                        bitmap.recycle()
+                        posterSaved = true
                     }
+                    videoEncoder.add(frame)
                 }
             }
+            val pixels = outWidth.toLong() * outHeight.toLong()
+            var reservedBytes = 64L * 1024L * 1024L
+            if (useStack) reservedBytes += pixels * 8L
+            if (darkSamples != null) reservedBytes += pixels * 4L
+            if (useStack && darkSamples != null) reservedBytes += pixels / 8L
+            if (makeTimelapseFrame != null) {
+                val binPixels = pixels / 4L
+                // RGB planes, grade scratch, temporal mean, and the pixel ring. GPU storage is mostly off the Java heap.
+                reservedBytes += binPixels * 4L * 13L
+            }
+            val queueFrames = safeBufferFrames(
+                plan.processBufferFrames,
+                pixels * 2L,
+                reservedBytes,
+                Runtime.getRuntime().maxMemory(),
+            )
             val worker = if (useStack || makeTimelapseFrame != null) {
                 StackWorker(
                     width = outWidth,
                     height = outHeight,
-                    capacity = plan.processBufferFrames,
+                    capacity = queueFrames,
                     dark = darkSamples,
                     align = plan.stackingEnabled && !plan.integrateAsDark,
                     maxUnalignedFrames = unalignedKeepFrames(plan.exposureTimeNs),
+                    applyRotation = applyFieldRotation(plan.exposureTimeNs),
                     integrating = useStack,
                     makeFrame = makeTimelapseFrame,
                     encodeFrame = encodeTimelapseFrame,
+                    workspace = gradeWorkspace,
                 ).also { it.start() }
             } else {
                 null
@@ -446,7 +478,12 @@ class CameraEngine(
                             "Frames are encoded for the timelapse and are not added to a stack."
                         else ->
                             "Keep every RAW is off. Each frame is copied, queued for the stack, and released. " +
-                                "The queue holds ${plan.processBufferFrames} frames. A full queue drops that frame from the stack and capture continues."
+                                "The queue holds $queueFrames frames. A full queue drops that frame from the stack and capture continues." +
+                                    if (queueFrames < plan.processBufferFrames) {
+                                        " The queue was shortened from ${plan.processBufferFrames} so this frame size stays inside memory."
+                                    } else {
+                                        ""
+                                    }
                     },
                     calibrationNote,
                     "The viewfinder meters with auto exposure. Saved frames use the exposure and ISO selected when capture started.",
@@ -651,12 +688,13 @@ class CameraEngine(
         val dir = work.dir
         val plan = work.plan
         val videoFile = dir.resolve("timelapse.mp4").toFile()
+        // Finish the encoder before the preview. The codec buffers are no longer needed once the grade queue is drained.
+        val videoReady = encoder?.finish() == true
         val stackNotes = when {
             worker == null && !plan.timelapseEnabled -> publishStillJpeg(dir, work.frames, plan)
             worker == null -> listOf("No stack was built for this timelapse.")
             else -> writeStack(dir, plan, work.zone, work.startedMs, worker, work.frames, work.darkSubtracted, work.camera)
         }
-        val videoReady = encoder?.finish() == true
         val timelapseNotes = when {
             encoder == null -> emptyList()
             videoReady -> {
@@ -849,7 +887,9 @@ class CameraEngine(
         darkSubtracted: Boolean,
         camera: CameraCapability,
     ): List<String> {
+        val finishStarted = System.nanoTime()
         val stack = worker.finish()
+        Log.i(TAG, "stack finish ${(System.nanoTime() - finishStarted) / 1_000_000} ms")
         val overflows = frames.count { it.success && !it.queuedForStack }
         if (!worker.integrating) {
             val notes = mutableListOf("Frames were encoded for the timelapse and were not stacked.")
@@ -901,11 +941,13 @@ class CameraEngine(
                     darkSubtracted = darkSubtracted,
                     alignmentSkips = worker.alignmentSkips,
                     bufferOverflows = overflows,
-                    previewRevision = 5,
+                    previewRevision = 6,
                 )
                 store.writeStackRecord(dir, record)
                 store.writeFloatFile(dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32"), stack.mean)
                 val preview = dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg")
+                val previewStarted = System.nanoTime()
+                System.gc()
                 try {
                     writeStackPreview(
                         store,
@@ -920,11 +962,31 @@ class CameraEngine(
                             facingBack = camera.lensFacing != "FRONT",
                         ),
                         levelScale = levelScaleFor(camera.whiteLevel),
-                        crisp = true,
                     )
+                } catch (error: OutOfMemoryError) {
+                    System.gc()
+                    try {
+                        writeStackPreview(
+                            store,
+                            preview,
+                            stack.mean,
+                            stack.width,
+                            stack.height,
+                            camera.colorFilterArrangement,
+                            jpegOrientationDegrees(
+                                sensorOrientation = camera.sensorOrientationDegrees ?: 0,
+                                deviceRotation = deviceRotation(context),
+                                facingBack = camera.lensFacing != "FRONT",
+                            ),
+                            levelScale = levelScaleFor(camera.whiteLevel),
+                        )
+                    } catch (retry: Throwable) {
+                        notes += "Stack preview was not written: ${retry.message}"
+                    }
                 } catch (error: Throwable) {
                     notes += "Stack preview was not written: ${error.message}"
                 }
+                Log.i(TAG, "stack preview ${(System.nanoTime() - previewStarted) / 1_000_000} ms")
                 if (java.nio.file.Files.isRegularFile(preview)) {
                     val saved = runCatching {
                         GalleryStore(context).publishJpeg(
@@ -1377,14 +1439,20 @@ class CameraEngine(
             return false
         }
         val samples = try {
-            copyRawSamples(image, crop)
+            copyRawSamples(image, crop, worker.obtainSamples())
         } catch (error: OutOfMemoryError) {
-            android.util.Log.e(TAG, "Skipped a frame that could not be copied", error)
-            notes += "This frame was left out because the phone ran out of memory. Capture continued."
             System.gc()
-            return false
+            try {
+                copyRawSamples(image, crop, worker.obtainSamples())
+            } catch (retry: OutOfMemoryError) {
+                android.util.Log.e(TAG, "Skipped a frame that could not be copied", retry)
+                notes += "This frame was left out because the phone ran out of memory. Capture continued."
+                System.gc()
+                return false
+            }
         }
         if (!worker.offer(samples)) {
+            worker.recycleSamples(samples)
             notes += fullBufferNote(worker)
             return false
         }
@@ -1474,7 +1542,7 @@ class CameraEngine(
                 )
             } catch (error: Exception) {
                 activeSlot.compareAndSet(slot, null)
-                if (cont.isActive) cont.resumeWithException(error)
+                cont.failIfActive(error)
             }
         }
     }
@@ -1516,14 +1584,14 @@ class CameraEngine(
     }
 
     private fun resumeSlot(slot: FrameSlot, ready: ReadyFrame?) {
-        if (!slot.resumed || !slot.cont.isActive) {
-            if (slot.resumed) ready?.image?.close()
+        if (!slot.resumed) {
+            ready?.image?.close()
             return
         }
         if (ready != null) {
-            slot.cont.resume(ready)
+            slot.cont.resumeOrDispose(ready) { it.image.close() }
         } else if (slot.failure != null) {
-            slot.cont.resumeWithException(IllegalStateException(slot.failure))
+            slot.cont.failIfActive(IllegalStateException(slot.failure))
         }
     }
 
@@ -1618,9 +1686,16 @@ class CameraEngine(
         for (surfaces in jpegGroups) {
             try {
                 return configuredOutputs(device, surfaces, previewSize, preview, raw)
+            } catch (error: TimeoutCancellationException) {
+                lastError = error
+                Log.w(TAG, "JPEG session configuration failed for ${surfaces.size} outputs", error)
+                delay(200)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 lastError = error
                 Log.w(TAG, "JPEG session configuration failed for ${surfaces.size} outputs", error)
+                delay(200)
             }
         }
         rawReader = ImageReader.newInstance(raw.width, raw.height, ImageFormat.RAW_SENSOR, 5).also {
@@ -1635,9 +1710,16 @@ class CameraEngine(
         for (surfaces in groups) {
             try {
                 return configuredOutputs(device, surfaces, previewSize, preview, raw, lastError)
+            } catch (error: TimeoutCancellationException) {
+                lastError = error
+                Log.w(TAG, "Session configuration failed for ${surfaces.size} outputs", error)
+                delay(200)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 lastError = error
                 Log.w(TAG, "Session configuration failed for ${surfaces.size} outputs", error)
+                delay(200)
             }
         }
         throw lastError ?: IllegalStateException("No capture session could be configured.")
@@ -1700,7 +1782,7 @@ class CameraEngine(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
-                        if (cont.isActive) cont.resume(camera) else camera.close()
+                        cont.resumeOrDispose(camera) { it.close() }
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
@@ -1710,9 +1792,7 @@ class CameraEngine(
                             device = null
                             openId = null
                         }
-                        if (cont.isActive) {
-                            cont.resumeWithException(CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED))
-                        }
+                        cont.failIfActive(CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED))
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
@@ -1722,13 +1802,13 @@ class CameraEngine(
                             device = null
                             openId = null
                         }
-                        if (cont.isActive) cont.resumeWithException(CameraAccessException(error))
+                        cont.failIfActive(CameraAccessException(error))
                     }
                 },
                 handler,
             )
         } catch (error: Exception) {
-            if (cont.isActive) cont.resumeWithException(error)
+            cont.failIfActive(error)
         }
     }
 
@@ -1737,6 +1817,9 @@ class CameraEngine(
             suspendCancellableCoroutine { cont ->
                 configureCont = cont
                 closeSignal = CompletableDeferred()
+                cont.invokeOnCancellation {
+                    if (configureCont === cont) configureCont = null
+                }
                 try {
                     device.createCaptureSession(
                         android.hardware.camera2.params.SessionConfiguration(
@@ -1751,16 +1834,20 @@ class CameraEngine(
                                 override fun onConfigured(session: CameraCaptureSession) {
                                     val waiting = configureCont
                                     configureCont = null
-                                    if (waiting?.isActive == true) waiting.resume(session) else session.close()
+                                    if (waiting == null) {
+                                        session.close()
+                                    } else {
+                                        waiting.resumeOrDispose(session) { it.close() }
+                                    }
                                 }
 
                                 override fun onConfigureFailed(session: CameraCaptureSession) {
                                     session.close()
                                     val waiting = configureCont
                                     configureCont = null
-                                    if (waiting?.isActive == true) {
-                                        waiting.resumeWithException(IllegalStateException("Capture session configuration was rejected."))
-                                    }
+                                    waiting?.failIfActive(
+                                        IllegalStateException("Capture session configuration was rejected."),
+                                    )
                                 }
 
                                 override fun onClosed(session: CameraCaptureSession) {
@@ -1771,7 +1858,7 @@ class CameraEngine(
                     )
                 } catch (error: Exception) {
                     configureCont = null
-                    if (cont.isActive) cont.resumeWithException(error)
+                    cont.failIfActive(error)
                 }
             }
         }
@@ -2043,6 +2130,23 @@ class CameraEngine(
         requestedIso = plan.iso,
         awbMode = plan.awbMode,
     )
+
+    /** Delivers [value], or disposes it when this waiter already finished or was cancelled. */
+    private fun <T> CancellableContinuation<T>.resumeOrDispose(value: T, dispose: (T) -> Unit) {
+        try {
+            resume(value) { _, _, _ -> dispose(value) }
+        } catch (_: IllegalStateException) {
+            dispose(value)
+        }
+    }
+
+    private fun CancellableContinuation<*>.failIfActive(error: Throwable) {
+        try {
+            resumeWithException(error)
+        } catch (_: IllegalStateException) {
+            // The waiter already finished, timed out, or was cancelled.
+        }
+    }
 
     private fun closeReaders() {
         rawReader?.close()

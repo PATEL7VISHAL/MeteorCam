@@ -11,8 +11,8 @@ It captures RAW frames, applies matching master-dark calibration, aligns stars, 
 - Manual camera controls for lens, shutter speed, ISO, and focus.
 - RAW frame capture.
 - Master dark-frame calibration.
-- Star alignment and image stacking.
-- H.264 timelapse generation.
+- Star alignment and image stacking on the CPU.
+- H.264 timelapse generation. The video uses a lighter crisp grade, on the GPU when the phone supports it.
 - Optional RAW frame retention.
 - Session reports with capture and processing information.
 
@@ -134,6 +134,6 @@ The project is still evolving. Performance, camera compatibility, and processing
 
 On a first launch the shutter starts at 0.5 s, ISO 400, and infinity focus. Timelapse is on, playback is 24, capture pace is Max, and the shutter sound is on. A phone that already has saved settings keeps those.
 
-How capture, stacking, and timelapse actually work is in [docs/PROCESSING.md](docs/PROCESSING.md). `ARCHITECTURE.md` is the older module note.
+How capture, stacking, and the hybrid CPU stack / GPU timelapse path work is in [docs/PROCESSING.md](docs/PROCESSING.md). `ARCHITECTURE.md` is the older module note.
 
 The project source is under the MIT license. See `LICENSE`. The Android libraries it builds with keep their own licenses.

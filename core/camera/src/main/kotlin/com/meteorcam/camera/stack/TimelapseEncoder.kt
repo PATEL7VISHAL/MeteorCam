@@ -1,6 +1,5 @@
 package com.meteorcam.camera.stack
 
-import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -22,11 +21,15 @@ internal class TimelapseEncoder(
     private var muxerStarted = false
     private var frames = 0
     private var failed = false
+    private var yBytes: ByteArray? = null
+    private var uBytes: ByteArray? = null
+    private var vBytes: ByteArray? = null
 
-    fun add(bitmap: Bitmap) {
+    fun add(frame: GradedFrame) {
         if (failed) return
         try {
-            val encoder = codec ?: start(bitmap.width, bitmap.height) ?: return
+            val (width, height) = frame.uprightSize()
+            val encoder = codec ?: start(width, height) ?: return
             var index = -1
             // The codec can be briefly busy. Drain and retry before giving up on the whole video.
             for (attempt in 0 until 100) {
@@ -43,9 +46,9 @@ internal class TimelapseEncoder(
                 failed = true
                 return
             }
-            writeYuv(bitmap, image)
+            writeYuv(frame, image, width, height)
             val timeUs = frames * 1_000_000L / frameRate
-            val tight = bitmap.width * bitmap.height * 3 / 2
+            val tight = width * height * 3 / 2
             val capacity = image.planes[0].buffer.capacity()
             val size = if (capacity in 1 until tight) capacity else tight
             encoder.queueInputBuffer(index, 0, size, timeUs, 0)
@@ -150,37 +153,42 @@ internal class TimelapseEncoder(
         } catch (_: Exception) {
         }
         muxer = null
+        yBytes = null
+        uBytes = null
+        vBytes = null
     }
 
-    private fun writeYuv(bitmap: Bitmap, image: android.media.Image) {
-        val width = bitmap.width
-        val height = bitmap.height
+    private fun writeYuv(frame: GradedFrame, image: android.media.Image, width: Int, height: Int) {
         val planes = image.planes
         if (planes.size < 2 || width < 2 || height < 2) return
-        val argb = IntArray(width * height)
-        bitmap.getPixels(argb, 0, width, 0, 0, width, height)
+        val turn = ((frame.rotationDegrees % 360) + 360) % 360
+        val src = frame.pixels
+        val srcWidth = frame.width
+        val srcHeight = frame.height
         val yPlane = planes[0]
         val uPlane = planes[1]
         val vPlane = if (planes.size >= 3) planes[2] else null
         val yStride = yPlane.rowStride
-        val yBytes = ByteArray(minOf(yPlane.buffer.capacity(), yStride * height).coerceAtLeast(0))
+        val ySize = minOf(yPlane.buffer.capacity(), yStride * height).coerceAtLeast(0)
+        val yBytes = this.yBytes?.takeIf { it.size == ySize } ?: ByteArray(ySize).also { this.yBytes = it }
         val interleaved = uPlane.pixelStride >= 2
         val chromaHeight = height / 2
         val uStride = uPlane.rowStride
-        val uBytes = ByteArray(minOf(uPlane.buffer.capacity(), uStride * chromaHeight).coerceAtLeast(0))
+        val uSize = minOf(uPlane.buffer.capacity(), uStride * chromaHeight).coerceAtLeast(0)
+        val uBytes = this.uBytes?.takeIf { it.size == uSize } ?: ByteArray(uSize).also { this.uBytes = it }
         val vBytes = if (!interleaved && vPlane != null) {
-            ByteArray(minOf(vPlane.buffer.capacity(), vPlane.rowStride * chromaHeight).coerceAtLeast(0))
+            val vSize = minOf(vPlane.buffer.capacity(), vPlane.rowStride * chromaHeight).coerceAtLeast(0)
+            this.vBytes?.takeIf { it.size == vSize } ?: ByteArray(vSize).also { this.vBytes = it }
         } else {
             null
         }
         // Rows write distinct bytes (chroma only from even rows), so they can run on separate threads.
         com.meteorcam.session.stack.parallelRows(height) { fromRow, toRow ->
         for (y in fromRow until toRow) {
-            val src = y * width
             val yRow = y * yStride
             val chromaRow = (y / 2) * uStride
             for (x in 0 until width) {
-                val pixel = argb[src + x]
+                val pixel = uprightPixel(src, srcWidth, srcHeight, turn, x, y)
                 val r = pixel shr 16 and 0xFF
                 val g = pixel shr 8 and 0xFF
                 val b = pixel and 0xFF
@@ -209,6 +217,16 @@ internal class TimelapseEncoder(
         putAll(yPlane.buffer, yBytes)
         putAll(uPlane.buffer, uBytes)
         if (vBytes != null && vPlane != null) putAll(vPlane.buffer, vBytes)
+    }
+
+    private fun uprightPixel(src: IntArray, srcWidth: Int, srcHeight: Int, turn: Int, x: Int, y: Int): Int {
+        val index = when (turn) {
+            90 -> (srcHeight - 1 - x) * srcWidth + y
+            180 -> (srcHeight - 1 - y) * srcWidth + (srcWidth - 1 - x)
+            270 -> x * srcWidth + (srcWidth - 1 - y)
+            else -> y * srcWidth + x
+        }
+        return if (index in src.indices) src[index] else 0
     }
 
     private fun putAll(buffer: java.nio.ByteBuffer, bytes: ByteArray) {

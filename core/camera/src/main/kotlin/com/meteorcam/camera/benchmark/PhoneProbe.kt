@@ -2,10 +2,13 @@ package com.meteorcam.camera.benchmark
 
 import android.content.Context
 import com.meteorcam.camera.stack.TimelapseEncoder
-import com.meteorcam.camera.stack.binnedFrameBitmap
+import com.meteorcam.camera.stack.TimelapseWorkspace
+import com.meteorcam.camera.stack.binnedFramePixels
 import com.meteorcam.session.model.CameraCapability
 import com.meteorcam.session.model.PhoneThroughput
+import com.meteorcam.session.stack.AstroSmoothing
 import com.meteorcam.session.stack.RunningStack
+import com.meteorcam.session.stack.TemporalMean
 import com.meteorcam.session.stack.benchmarkField
 import com.meteorcam.session.stack.blackLevelOf
 import java.io.File
@@ -53,6 +56,11 @@ object PhoneProbe {
             }
             if (!video.encodeIncluded) {
                 notes += "Video encode did not run. The timelapse rate is the grade only."
+            }
+            notes += if (video.gpuGrade) {
+                "The timelapse grade used the same GPU crisp path as a live session."
+            } else {
+                "The GPU crisp grade was not available, so the timelapse rate is the CPU grade."
             }
             if (raw.stallDurationNs > 0L) {
                 notes += "This sensor advertises a stall of ${raw.stallDurationNs / 1_000_000} ms after a frame."
@@ -105,7 +113,7 @@ object PhoneProbe {
         return median(samples)
     }
 
-    private data class VideoTiming(val nanos: Long, val encodeIncluded: Boolean)
+    private data class VideoTiming(val nanos: Long, val encodeIncluded: Boolean, val gpuGrade: Boolean)
 
     private fun timeTimelapse(
         context: Context,
@@ -116,40 +124,58 @@ object PhoneProbe {
     ): VideoTiming {
         val black = blackLevelOf(camera.blackLevelPattern)
         val orientation = camera.sensorOrientationDegrees ?: 90
-        fun frame() = binnedFrameBitmap(field, width, height, camera.colorFilterArrangement, orientation, black)
-        val grade = LongArray(3)
-        repeat(3) { index ->
-            val start = System.nanoTime()
-            val bitmap = frame()
-            grade[index] = System.nanoTime() - start
-            bitmap?.recycle()
-        }
-        val gradeNs = median(grade)
-        val file = File(context.cacheDir, "meteorcam-pace.mp4")
-        if (file.exists()) file.delete()
-        val encoder = TimelapseEncoder(file)
+        val workspace = TimelapseWorkspace(width / 2, height / 2)
+        val smoothing = AstroSmoothing()
+        val temporal = TemporalMean(6)
+        fun frame() = binnedFramePixels(
+            field,
+            width,
+            height,
+            camera.colorFilterArrangement,
+            orientation,
+            black,
+            crisp = true,
+            workspace = workspace,
+            smoothing = smoothing,
+            temporal = temporal,
+        )
         return try {
-            val warm = frame() ?: return VideoTiming(gradeNs, false)
-            encoder.add(warm)
-            warm.recycle()
-            val encoded = LongArray(2)
-            var encodedFrames = 0
-            repeat(2) { index ->
-                val bitmap = frame() ?: return@repeat
+            // The first frame starts the GPU context and primes the rolling average.
+            frame()
+            val gpuGrade = workspace.gpu?.available == true
+            val grade = LongArray(3)
+            repeat(3) { index ->
                 val start = System.nanoTime()
-                encoder.add(bitmap)
-                encoded[index] = System.nanoTime() - start
-                encodedFrames += 1
-                bitmap.recycle()
+                frame()
+                grade[index] = System.nanoTime() - start
             }
-            val finished = encoder.finish()
-            if (!finished || encodedFrames < 2) VideoTiming(gradeNs, false)
-            else VideoTiming(gradeNs + median(encoded), true)
-        } catch (_: Exception) {
-            runCatching { encoder.finish() }
-            VideoTiming(gradeNs, false)
-        } finally {
+            val gradeNs = median(grade)
+            val file = File(context.cacheDir, "meteorcam-pace.mp4")
             if (file.exists()) file.delete()
+            val encoder = TimelapseEncoder(file)
+            try {
+                val warm = frame() ?: return VideoTiming(gradeNs, false, gpuGrade)
+                encoder.add(warm)
+                val encoded = LongArray(2)
+                var encodedFrames = 0
+                repeat(2) { index ->
+                    val graded = frame() ?: return@repeat
+                    val start = System.nanoTime()
+                    encoder.add(graded)
+                    encoded[index] = System.nanoTime() - start
+                    encodedFrames += 1
+                }
+                val finished = encoder.finish()
+                if (!finished || encodedFrames < 2) VideoTiming(gradeNs, false, gpuGrade)
+                else VideoTiming(gradeNs + median(encoded), true, gpuGrade)
+            } catch (_: Exception) {
+                runCatching { encoder.finish() }
+                VideoTiming(gradeNs, false, gpuGrade)
+            } finally {
+                if (file.exists()) file.delete()
+            }
+        } finally {
+            workspace.release()
         }
     }
 

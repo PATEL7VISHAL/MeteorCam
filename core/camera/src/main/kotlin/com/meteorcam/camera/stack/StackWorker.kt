@@ -9,7 +9,6 @@ import com.meteorcam.session.stack.RunningStack
 import com.meteorcam.session.stack.astroGrade
 import com.meteorcam.session.stack.parallelRows
 import com.meteorcam.session.stack.bayerChannel
-import com.meteorcam.session.stack.rawSample
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.storage.MeteorStore
 import java.nio.ByteOrder
@@ -22,17 +21,25 @@ internal class StackWorker(
     private val dark: FloatArray?,
     private val align: Boolean,
     maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
+    applyRotation: Boolean = true,
     val integrating: Boolean = true,
-    makeFrame: ((ShortArray) -> Bitmap?)? = null,
-    encodeFrame: ((Bitmap) -> Unit)? = null,
+    makeFrame: ((ShortArray) -> GradedFrame?)? = null,
+    encodeFrame: ((GradedFrame) -> Unit)? = null,
+    private val workspace: TimelapseWorkspace? = null,
 ) {
     private val buffer = RawFrameBuffer(capacity)
-    private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames) else null
+    private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames, applyRotation) else null
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
     private val joined = AtomicBoolean(false)
     private val thread = Thread(::loop, "meteorcam-stack")
-    private val timelapse = if (makeFrame != null && encodeFrame != null) TimelapsePipeline(makeFrame, encodeFrame) else null
+    private val freeSamples = ArrayDeque<ShortArray>()
+    private val sampleRefs = java.util.IdentityHashMap<ShortArray, Int>()
+    private val timelapse = if (makeFrame != null && encodeFrame != null) {
+        TimelapsePipeline(makeFrame, encodeFrame, onConsumed = ::releaseSamples)
+    } else {
+        null
+    }
     val capacity: Int = buffer.capacity
     val gradesFrames: Boolean = timelapse != null
     val integrated: Int get() = stack?.integrated ?: 0
@@ -45,6 +52,7 @@ internal class StackWorker(
 
     fun start() {
         if (started.compareAndSet(false, true)) {
+            stack?.prepare(dark)
             timelapse?.start()
             thread.start()
         }
@@ -52,7 +60,43 @@ internal class StackWorker(
 
     fun depth(): Int = buffer.depth()
 
-    fun offer(samples: ShortArray): Boolean = !closed.get() && buffer.offer(samples)
+    /** Reuses a finished RAW copy. A new array is allocated only when the pool is empty. */
+    @Synchronized
+    fun obtainSamples(): ShortArray {
+        val size = width * height
+        while (freeSamples.isNotEmpty()) {
+            val reused = freeSamples.removeFirst()
+            if (reused.size == size) return reused
+        }
+        return ShortArray(size)
+    }
+
+    @Synchronized
+    fun recycleSamples(samples: ShortArray) {
+        if (samples.size == width * height && freeSamples.size < 1) freeSamples.addLast(samples)
+    }
+
+    @Synchronized
+    private fun retainSamples(samples: ShortArray, count: Int) {
+        sampleRefs[samples] = (sampleRefs[samples] ?: 0) + count
+    }
+
+    @Synchronized
+    private fun releaseSamples(samples: ShortArray) {
+        val left = (sampleRefs[samples] ?: 1) - 1
+        if (left <= 0) {
+            sampleRefs.remove(samples)
+            if (samples.size == width * height && freeSamples.size < 1) freeSamples.addLast(samples)
+        } else {
+            sampleRefs[samples] = left
+        }
+    }
+
+    fun offer(samples: ShortArray): Boolean {
+        if (closed.get() || !buffer.offer(samples)) return false
+        retainSamples(samples, 1)
+        return true
+    }
 
     fun finish(timeoutMs: Long = 60_000): RunningStack {
         closed.set(true)
@@ -64,7 +108,16 @@ internal class StackWorker(
             accept(extra)
         }
         timelapse?.finish(timeoutMs)
+        clearSamplePool()
+        stack?.releaseWorkingBuffers()
+        workspace?.release()
         return stack ?: RunningStack(0, 0)
+    }
+
+    @Synchronized
+    private fun clearSamplePool() {
+        freeSamples.clear()
+        sampleRefs.clear()
     }
 
     private fun loop() {
@@ -86,26 +139,38 @@ internal class StackWorker(
 
     private fun accept(frame: ShortArray) {
         // The frame is only read by both consumers. With a stack, a slow timelapse drops its frame instead of stalling the stack.
-        timelapse?.offer(frame, if (stack != null) 100L else 5_000L)
-        val target = stack ?: return
+        // A short wait lets a briefly busy grader catch up. A longer wait stalls the stack, and at 0.5 s the queue then fills.
+        val handedToVideo = timelapse?.offer(frame, if (stack != null) 40L else 5_000L) == true
+        if (handedToVideo) retainSamples(frame, 1)
+        val target = stack
+        if (target == null) {
+            releaseSamples(frame)
+            return
+        }
         try {
             val result = target.add(frame, dark, align)
             if (!result.integrated) alignmentSkips += 1
         } catch (error: Throwable) {
             workerErrors += 1
             android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
+        } finally {
+            releaseSamples(frame)
         }
     }
 }
 
-internal fun copyRawSamples(image: Image, crop: com.meteorcam.session.stack.CropRect? = null): ShortArray {
-    if (crop != null) return copyCroppedRawSamples(image, crop)
+internal fun copyRawSamples(
+    image: Image,
+    crop: com.meteorcam.session.stack.CropRect? = null,
+    into: ShortArray? = null,
+): ShortArray {
+    if (crop != null) return copyCroppedRawSamples(image, crop, into)
     val width = image.width
     val height = image.height
     val plane = image.planes[0]
     val buffer = plane.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
     buffer.position(0)
-    val samples = ShortArray(width * height)
+    val samples = into?.takeIf { it.size == width * height } ?: ShortArray(width * height)
     val pixelStride = plane.pixelStride
     val rowStride = plane.rowStride
     if (pixelStride == 2 && rowStride == width * 2) {
@@ -123,10 +188,14 @@ internal fun copyRawSamples(image: Image, crop: com.meteorcam.session.stack.Crop
     return samples
 }
 
-private fun copyCroppedRawSamples(image: Image, crop: com.meteorcam.session.stack.CropRect): ShortArray {
+private fun copyCroppedRawSamples(
+    image: Image,
+    crop: com.meteorcam.session.stack.CropRect,
+    into: ShortArray?,
+): ShortArray {
     val plane = image.planes[0]
     val buffer = plane.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-    val samples = ShortArray(crop.width * crop.height)
+    val samples = into?.takeIf { it.size == crop.width * crop.height } ?: ShortArray(crop.width * crop.height)
     val pixelStride = plane.pixelStride
     val rowStride = plane.rowStride
     for (y in 0 until crop.height) {
@@ -138,8 +207,8 @@ private fun copyCroppedRawSamples(image: Image, crop: com.meteorcam.session.stac
     return samples
 }
 
-/** One RGB pixel per Bayer quad, graded with [astroGrade] and rotated upright. Used for timelapse frames. */
-internal fun binnedFrameBitmap(
+/** Graded sensor frame before the bitmap copy. The video path encodes these pixels directly. */
+internal fun binnedFramePixels(
     samples: ShortArray,
     width: Int,
     height: Int,
@@ -151,7 +220,8 @@ internal fun binnedFrameBitmap(
     smoothing: AstroSmoothing = AstroSmoothing(),
     temporal: com.meteorcam.session.stack.TemporalMean? = null,
     crisp: Boolean = false,
-): Bitmap? {
+    workspace: TimelapseWorkspace? = null,
+): GradedFrame? {
     if (width < 2 || height < 2 || samples.size < width * height) return null
     val pattern = colorFilter ?: "RGGB"
     val binWidth = width / 2
@@ -159,27 +229,134 @@ internal fun binnedFrameBitmap(
     if (binWidth < 2 || binHeight < 2) return null
     val phase = phaseOf(pattern)
     val master = if (dark != null && dark.size >= width * height) dark else null
-    val red = FloatArray(binWidth * binHeight)
-    val green = FloatArray(binWidth * binHeight)
-    val blue = FloatArray(binWidth * binHeight)
+    val reuse = workspace?.takeIf { it.binWidth == binWidth && it.binHeight == binHeight }
+    val red = reuse?.red ?: FloatArray(binWidth * binHeight)
+    val green = reuse?.green ?: FloatArray(binWidth * binHeight)
+    val blue = reuse?.blue ?: FloatArray(binWidth * binHeight)
+    val rggb = phase[0] == 0 && phase[1] == 1 && phase[2] == 1 && phase[3] == 2
+    val scale = levelScale
     parallelRows(binHeight) { from, to ->
-        val quad = FloatArray(3)
         for (oy in from until to) {
             val row = oy * 2 * width
             val nextRow = row + width
+            var index = oy * binWidth
             for (ox in 0 until binWidth) {
                 val x = ox * 2
-                binnedLinear(samples, row, nextRow, x, blackLevel, quad, phase, master, levelScale)
-                val index = oy * binWidth + ox
-                red[index] = quad[0]
-                green[index] = quad[1]
-                blue[index] = quad[2]
+                val i0 = row + x
+                val i1 = i0 + 1
+                val i2 = nextRow + x
+                val i3 = i2 + 1
+                val s0 = sample(samples, i0, blackLevel, master, scale)
+                val s1 = sample(samples, i1, blackLevel, master, scale)
+                val s2 = sample(samples, i2, blackLevel, master, scale)
+                val s3 = sample(samples, i3, blackLevel, master, scale)
+                val redV: Float
+                val greenV: Float
+                val blueV: Float
+                if (rggb) {
+                    redV = s0
+                    blueV = s3
+                    greenV = when {
+                        s1 > s2 * 3f && s1 > s2 + 48f -> s2
+                        s2 > s1 * 3f && s2 > s1 + 48f -> s1
+                        else -> (s1 + s2) * 0.5f
+                    }
+                } else {
+                    var r = 0f
+                    var b = 0f
+                    var g0 = -1f
+                    var g1 = -1f
+                    when (phase[0]) {
+                        0 -> r = s0
+                        2 -> b = s0
+                        else -> g0 = s0
+                    }
+                    when (phase[1]) {
+                        0 -> r = s1
+                        2 -> b = s1
+                        else -> if (g0 < 0f) g0 = s1 else g1 = s1
+                    }
+                    when (phase[2]) {
+                        0 -> r = s2
+                        2 -> b = s2
+                        else -> if (g0 < 0f) g0 = s2 else g1 = s2
+                    }
+                    when (phase[3]) {
+                        0 -> r = s3
+                        2 -> b = s3
+                        else -> if (g0 < 0f) g0 = s3 else g1 = s3
+                    }
+                    greenV = when {
+                        g0 < 0f -> 0f
+                        g1 < 0f -> g0
+                        g0 > g1 * 3f && g0 > g1 + 48f -> g1
+                        g1 > g0 * 3f && g1 > g0 + 48f -> g0
+                        else -> (g0 + g1) * 0.5f
+                    }
+                    r = if (r > greenV * 3f && r > greenV + 48f) greenV else r
+                    b = if (b > greenV * 3f && b > greenV + 48f) greenV else b
+                    redV = r
+                    blueV = b
+                }
+                red[index] = if (rggb && redV > greenV * 3f && redV > greenV + 48f) greenV else redV
+                green[index] = greenV
+                blue[index] = if (rggb && blueV > greenV * 3f && blueV > greenV + 48f) greenV else blueV
+                index += 1
             }
         }
     }
     temporal?.blend(red, green, blue)
-    val pixels = astroGrade(red, green, blue, binWidth, binHeight, smoothing, crisp)
-    return upright(Bitmap.createBitmap(pixels, binWidth, binHeight, Bitmap.Config.ARGB_8888), orientationDegrees, evenSize = true)
+    val gpuPixels = if (crisp) reuse?.gpu?.grade(red, green, blue, reuse.grade.luma, smoothing) else null
+    val pixels = gpuPixels ?: astroGrade(red, green, blue, binWidth, binHeight, smoothing, crisp, reuse?.grade)
+    val owned = reuse?.nextPixels() ?: IntArray(binWidth * binHeight)
+    System.arraycopy(pixels, 0, owned, 0, binWidth * binHeight)
+    return GradedFrame(owned, binWidth, binHeight, orientationDegrees)
+}
+
+internal class GradedFrame(
+    val pixels: IntArray,
+    val width: Int,
+    val height: Int,
+    val rotationDegrees: Int,
+) {
+    fun uprightSize(): Pair<Int, Int> {
+        val turn = ((rotationDegrees % 360) + 360) % 360
+        val outWidth = if (turn == 90 || turn == 270) height else width
+        val outHeight = if (turn == 90 || turn == 270) width else height
+        return (outWidth - outWidth % 2) to (outHeight - outHeight % 2)
+    }
+
+    fun toBitmap(): Bitmap {
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        return upright(bitmap, rotationDegrees, evenSize = true)
+    }
+}
+
+/** Buffers reused by every timelapse frame of one run. The still preview keeps [gpu] off. */
+internal class TimelapseWorkspace(
+    val binWidth: Int,
+    val binHeight: Int,
+    gpu: Boolean = true,
+    pixelSlots: Int = 3,
+) {
+    val red = FloatArray(binWidth * binHeight)
+    val green = FloatArray(binWidth * binHeight)
+    val blue = FloatArray(binWidth * binHeight)
+    val grade = com.meteorcam.session.stack.AstroGradeWorkspace(binWidth, binHeight)
+    val gpu = if (gpu) GpuCrispGrade(binWidth, binHeight) else null
+    private val pixelRing = Array(pixelSlots.coerceAtLeast(0)) { IntArray(binWidth * binHeight) }
+    private var pixelSlot = 0
+
+    fun nextPixels(): IntArray {
+        if (pixelRing.isEmpty()) return IntArray(binWidth * binHeight)
+        val out = pixelRing[pixelSlot]
+        pixelSlot = (pixelSlot + 1) % pixelRing.size
+        return out
+    }
+
+    fun release() {
+        gpu?.release()
+    }
 }
 
 private fun upright(source: Bitmap, orientationDegrees: Int, evenSize: Boolean): Bitmap {
@@ -217,33 +394,11 @@ private fun phaseOf(pattern: String) = intArrayOf(
     bayerChannel(1, 1, pattern),
 )
 
-/** Raw sample minus the master dark when one matches, otherwise minus the sensor black level. */
-private fun darkSubtracted(samples: ShortArray, index: Int, blackLevel: Float, dark: FloatArray?, levelScale: Float): Float {
+private fun sample(samples: ShortArray, index: Int, blackLevel: Float, dark: FloatArray?, levelScale: Float): Float {
     val raw = samples[index].toInt() and 0xFFFF
     val bias = if (dark != null) dark[index] else blackLevel
-    return (raw - bias).coerceAtLeast(0f) * levelScale
-}
-
-/** Red, green, blue after black subtraction. A hot sample in the quad is replaced by its neighbor. */
-private fun binnedLinear(
-    samples: ShortArray,
-    row: Int,
-    nextRow: Int,
-    x: Int,
-    blackLevel: Float,
-    out: FloatArray,
-    phase: IntArray,
-    dark: FloatArray?,
-    levelScale: Float,
-) {
-    quadRgb(
-        darkSubtracted(samples, row + x, blackLevel, dark, levelScale),
-        darkSubtracted(samples, row + x + 1, blackLevel, dark, levelScale),
-        darkSubtracted(samples, nextRow + x, blackLevel, dark, levelScale),
-        darkSubtracted(samples, nextRow + x + 1, blackLevel, dark, levelScale),
-        phase,
-        out,
-    )
+    val value = raw - bias
+    return if (value <= 0f) 0f else value * levelScale
 }
 
 private fun quadRgb(s0: Float, s1: Float, s2: Float, s3: Float, phase: IntArray, out: FloatArray) {
@@ -305,9 +460,10 @@ internal fun writeStackPreview(
     val phase = phaseOf(pattern)
     val binWidth = width / 2
     val binHeight = height / 2
-    val red = FloatArray(binWidth * binHeight)
-    val green = FloatArray(binWidth * binHeight)
-    val blue = FloatArray(binWidth * binHeight)
+    val workspace = TimelapseWorkspace(binWidth, binHeight, gpu = false, pixelSlots = 0)
+    val red = workspace.red
+    val green = workspace.green
+    val blue = workspace.blue
     parallelRows(binHeight) { from, to ->
         val quad = FloatArray(3)
         for (oy in from until to) {
@@ -329,7 +485,7 @@ internal fun writeStackPreview(
             }
         }
     }
-    val pixels = astroGrade(red, green, blue, binWidth, binHeight, crisp = crisp)
+    val pixels = astroGrade(red, green, blue, binWidth, binHeight, crisp = crisp, workspace = workspace.grade)
     var bitmap = upright(Bitmap.createBitmap(pixels, binWidth, binHeight, Bitmap.Config.ARGB_8888), orientationDegrees, evenSize = false)
     try {
         val scaled = Bitmap.createScaledBitmap(bitmap, bitmap.width * 2, bitmap.height * 2, true)
@@ -342,6 +498,7 @@ internal fun writeStackPreview(
         }
     } finally {
         bitmap.recycle()
+        workspace.release()
     }
 }
 

@@ -18,12 +18,15 @@ fun blackLevelOf(pattern: String?): Float {
  * Pass the same instance for every frame of one run; use a fresh one for a still image.
  */
 class AstroSmoothing(private val keep: Float = 0.8f) {
-    internal var sigma = 0f
-    internal var wbR = 1f
-    internal var wbB = 1f
+    var sigma = 0f
+        internal set
+    var wbR = 1f
+        internal set
+    var wbB = 1f
+        internal set
     private var primed = false
 
-    internal fun blend(newSigma: Float, newWbR: Float, newWbB: Float) {
+    fun blend(newSigma: Float, newWbR: Float, newWbB: Float) {
         if (!primed) {
             sigma = newSigma
             wbR = newWbR
@@ -63,17 +66,11 @@ class TemporalMean(private val window: Int) {
         for (c in 0 until 3) {
             val m = state[c]
             val frame = planes[c]
-            val chunks = max(1, Runtime.getRuntime().availableProcessors())
-            val per = (m.size + chunks - 1) / chunks
-            parallelRows(chunks) { from, to ->
-                for (chunk in from until to) {
-                    val start = chunk * per
-                    val end = min(m.size, start + per)
-                    for (i in start until end) {
-                        val next = m[i] + (frame[i] - m[i]) * weight
-                        m[i] = next
-                        frame[i] = next
-                    }
+            parallelRows(m.size) { from, to ->
+                for (i in from until to) {
+                    val next = m[i] + (frame[i] - m[i]) * weight
+                    m[i] = next
+                    frame[i] = next
                 }
             }
         }
@@ -83,11 +80,11 @@ class TemporalMean(private val window: Int) {
 private const val CURVE = 0.4f
 private const val PEDESTAL = 0.11f
 private const val SATURATION = 0.8f
-private val WIDE_PASSES = 1
+private val WIDE_PASSES = 2
 private val WIDE_FACTOR = 4
 private val CHROMA_FACTOR = 2
 private val CHROMA_PASSES = 2
-private val SKY_CHROMA_KEEP = 0.35f
+private val SKY_CHROMA_KEEP = 0.28f
 private val SKY_EDGE = 3.5f
 private const val WHITE_SIGMAS = 60f
 private const val TONE_STEPS = 16f
@@ -100,6 +97,22 @@ private val TONE_NEGATIVE = FloatArray(16 * TONE_STEPS.toInt()) { index -> PEDES
 private val SKY_TINT_R = 0.86f
 private val SKY_TINT_G = 0.97f
 private val SKY_TINT_B = 1.2f
+
+/**
+ * Scratch planes for [astroGrade]. A timelapse reuses one instance so each frame does not
+ * allocate another set of full-size buffers while the stack is already holding the session.
+ */
+class AstroGradeWorkspace(val width: Int, val height: Int) {
+    val size = width * height
+    val luma = FloatArray(size)
+    val scratch = FloatArray(size)
+    val wide = FloatArray(size)
+    val raw = FloatArray(size)
+    val pixels = IntArray(size)
+    // blurScaled averages 2x2 blocks for chroma. A smaller factor still fits in this plane.
+    val blurSmall = FloatArray(((width + 1) / 2) * ((height + 1) / 2))
+    val blurScratch = FloatArray(blurSmall.size)
+}
 
 /**
  * Turns linear red, green and blue planes (black level already removed) into display pixels.
@@ -117,9 +130,11 @@ fun astroGrade(
     height: Int,
     smoothing: AstroSmoothing = AstroSmoothing(),
     crisp: Boolean = false,
+    workspace: AstroGradeWorkspace? = null,
 ): IntArray {
     val size = width * height
-    val pixels = IntArray(size)
+    val reuse = workspace?.takeIf { it.width == width && it.height == height && it.size == size }
+    val pixels = reuse?.pixels ?: IntArray(size)
     if (width < 2 || height < 2 || red.size < size || green.size < size || blue.size < size) return pixels
     val planes = arrayOf(red, green, blue)
     val grid = BackgroundGrid.measure(planes, width, height)
@@ -127,24 +142,10 @@ fun astroGrade(
     val wbB = (grid.median[1] / max(grid.median[2], 1f)).coerceIn(0.55f, 2.2f)
     val wbG = 1f
 
-    val luma = FloatArray(size)
+    val luma = reuse?.luma ?: FloatArray(size)
     // Residual per channel: background removed, vignetting flattened, white balanced.
     parallelRows(height) { y0, y1 ->
-        val interpolator = grid.interpolator()
-        val bg = FloatArray(3)
-        for (y in y0 until y1) {
-            for (x in 0 until width) {
-                val flat = interpolator.at(x, y, bg)
-                val i = y * width + x
-                val r = (red[i] - bg[0]) * flat
-                val g = (green[i] - bg[1]) * flat
-                val b = (blue[i] - bg[2]) * flat
-                red[i] = r
-                green[i] = g
-                blue[i] = b
-                luma[i] = 0.25f * r * wbR + 0.5f * g * wbG + 0.25f * b * wbB
-            }
-        }
+        grid.flatten(red, green, blue, luma, y0, y1, wbR, wbB)
     }
     val sigma = noiseSigma(luma, width, height)
     val starBalance = starBalance(red, green, blue, luma, sigma, wbR, wbB)
@@ -153,23 +154,61 @@ fun astroGrade(
     val gainR = smoothing.wbR
     val gainB = smoothing.wbB
 
-    val scratch = FloatArray(size)
+    val scratch = reuse?.scratch ?: FloatArray(size)
     // Sky grain is smoothed harder than stars: the wide copy is mixed in only where the signal is near the noise.
     // Stars are clipped out of the sky copy so their light cannot spread into a square halo around them.
     val wideCeiling = 4f * sigmaUsed
-    val wide = FloatArray(size) { min(luma[it], wideCeiling) }
-    val raw = luma.copyOf()
+    val raw = reuse?.raw ?: FloatArray(size)
+    System.arraycopy(luma, 0, raw, 0, size)
     boxBlur(luma, scratch, width, height)
-    blurScaled(wide, width, height, if (crisp) 2 else WIDE_FACTOR, WIDE_PASSES)
-    for (plane in planes) {
-        blurScaled(plane, width, height, if (crisp) 1 else CHROMA_FACTOR, CHROMA_PASSES)
+    val wide = if (crisp) {
+        raw
+    } else {
+        val sky = reuse?.wide ?: FloatArray(size)
+        for (i in 0 until size) sky[i] = min(luma[i], wideCeiling)
+        // The still can take a wider sky blur. Colour is blurred more than brightness.
+        blurScaled(sky, width, height, WIDE_FACTOR, WIDE_PASSES, scratch, reuse)
+        for (plane in planes) {
+            blurScaled(plane, width, height, CHROMA_FACTOR, CHROMA_PASSES, scratch, reuse)
+        }
+        sky
     }
 
     val positiveTone = TONE_POSITIVE
     val negativeTone = TONE_NEGATIVE
     val inverseSigma = 1f / sigmaUsed
-    val skyEdge = if (crisp) 2f else SKY_EDGE
+    val skyEdge = if (crisp) 2.3f else SKY_EDGE
     val starBoost = if (crisp) 0.3f else 0f
+    if (crisp) {
+        // The video already mixed the sky into luma. A shorter tone loop keeps the same curve and star cores
+        // without the still-image colour blur, which this frame no longer has time for.
+        parallelRows(height) { y0, y1 ->
+            val start = y0 * width
+            val end = y1 * width
+            for (i in start until end) {
+                val soft = luma[i] * inverseSigma
+                val skyMix = (1f - (soft - skyEdge) * 0.25f).coerceIn(0f, 1f)
+                val sharp = raw[i] * inverseSigma
+                val signal = sharp + (soft - sharp) * skyMix
+                val tone = if (signal < 0f) {
+                    negativeTone[min((-signal * TONE_STEPS).toInt(), negativeTone.size - 1)]
+                } else {
+                    positiveTone[min((signal * TONE_STEPS).toInt(), positiveTone.size - 1)]
+                }
+                val r = red[i] * gainR
+                val g = green[i]
+                val b = blue[i] * gainB
+                val smoothLuma = 0.25f * r + 0.5f * g + 0.25f * b
+                val damp = (1f - 0.72f * skyMix) / max(kotlin.math.abs(smoothLuma) + 2f * sigmaUsed, 1e-3f)
+                val skyWeight = (1f - signal / 6f).coerceIn(0f, 1f)
+                val rv = tone * (1f + SATURATION * ((r - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * (1f + (SKY_TINT_R - 1f) * skyWeight)
+                val gv = tone * (1f + SATURATION * ((g - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * (1f + (SKY_TINT_G - 1f) * skyWeight)
+                val bv = tone * (1f + SATURATION * ((b - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * (1f + (SKY_TINT_B - 1f) * skyWeight)
+                pixels[i] = (0xFF shl 24) or (channelByte(rv) shl 16) or (channelByte(gv) shl 8) or channelByte(bv)
+            }
+        }
+        return pixels
+    }
     parallelRows(height) { y0, y1 ->
         for (y in y0 until y1) {
             for (x in 0 until width) {
@@ -226,18 +265,20 @@ private fun starBalance(
     var sumG = 0.0
     var sumB = 0.0
     var count = 0
-    for (i in luma.indices) {
+    var i = 0
+    while (i < luma.size) {
         if (luma[i] > limit) {
             sumR += red[i]
             sumG += green[i]
             sumB += blue[i]
             count += 1
         }
+        i += 3
     }
-    if (count < 25 || sumR <= 0.0 || sumB <= 0.0 || sumG <= 0.0) return Pair(skyR, skyB)
+    if (count < 12 || sumR <= 0.0 || sumB <= 0.0 || sumG <= 0.0) return Pair(skyR, skyB)
     val starR = (sumG / sumR).toFloat().coerceIn(0.55f, 3f)
     val starB = (sumG / sumB).toFloat().coerceIn(0.55f, 3f)
-    val confidence = (count / 200f).coerceAtMost(1f)
+    val confidence = (count * 3 / 200f).coerceAtMost(1f)
     return Pair(skyR + (starR - skyR) * confidence, skyB + (starB - skyB) * confidence)
 }
 
@@ -286,9 +327,9 @@ private class BackgroundGrid(
     fun interpolator() = Interpolator()
 
     inner class Interpolator {
-        private val columnLow = IntArray(width)
-        private val columnHigh = IntArray(width)
-        private val columnWeight = FloatArray(width)
+        val columnLow = IntArray(width)
+        val columnHigh = IntArray(width)
+        val columnWeight = FloatArray(width)
 
         init {
             for (x in 0 until width) {
@@ -306,15 +347,35 @@ private class BackgroundGrid(
         private var rowHigh = 0
         private var rowWeight = 0f
 
+        fun prepareRow(y: Int) {
+            if (y == cachedRow) return
+            val position = (y + 0.5f) / cell - 0.5f
+            rowLow = position.toInt().coerceIn(0, rows - 1).let { if (position < 0f) 0 else it }
+            rowHigh = min(rowLow + 1, rows - 1)
+            rowWeight = if (rowHigh == rowLow) 0f else (position - rowLow).coerceIn(0f, 1f)
+            cachedRow = y
+        }
+
+        fun channel(c: Int, x0: Int, x1: Int, wx: Float): Float {
+            val v = values[c]
+            val a = rowLow * columns
+            val b = rowHigh * columns
+            val top = v[a + x0] + (v[a + x1] - v[a + x0]) * wx
+            val bottom = v[b + x0] + (v[b + x1] - v[b + x0]) * wx
+            return top + (bottom - top) * rowWeight
+        }
+
+        fun gain(x0: Int, x1: Int, wx: Float): Float {
+            val a = rowLow * columns
+            val b = rowHigh * columns
+            val top = flat[a + x0] + (flat[a + x1] - flat[a + x0]) * wx
+            val bottom = flat[b + x0] + (flat[b + x1] - flat[b + x0]) * wx
+            return top + (bottom - top) * rowWeight
+        }
+
         /** Writes the background of the three channels into [out] and returns the vignetting gain. */
         fun at(x: Int, y: Int, out: FloatArray): Float {
-            if (y != cachedRow) {
-                val position = (y + 0.5f) / cell - 0.5f
-                rowLow = position.toInt().coerceIn(0, rows - 1).let { if (position < 0f) 0 else it }
-                rowHigh = min(rowLow + 1, rows - 1)
-                rowWeight = if (rowHigh == rowLow) 0f else (position - rowLow).coerceIn(0f, 1f)
-                cachedRow = y
-            }
+            prepareRow(y)
             val x0 = columnLow[x]
             val x1 = columnHigh[x]
             val wx = columnWeight[x]
@@ -330,6 +391,54 @@ private class BackgroundGrid(
             val top = f[a + x0] + (f[a + x1] - f[a + x0]) * wx
             val bottom = f[b + x0] + (f[b + x1] - f[b + x0]) * wx
             return top + (bottom - top) * rowWeight
+        }
+    }
+
+    /** Subtracts the bilinear background and writes luma. Same result as [Interpolator.at], without a call per pixel. */
+    fun flatten(
+        red: FloatArray,
+        green: FloatArray,
+        blue: FloatArray,
+        luma: FloatArray,
+        y0: Int,
+        y1: Int,
+        wbR: Float,
+        wbB: Float,
+    ) {
+        val interpolator = interpolator()
+        for (y in y0 until y1) {
+            interpolator.prepareRow(y)
+            var x = 0
+            while (x < width) {
+                val x1 = interpolator.columnHigh[x]
+                val x0 = interpolator.columnLow[x]
+                var end = x + 1
+                while (end < width && interpolator.columnLow[end] == x0 && interpolator.columnHigh[end] == x1) end += 1
+                val bgR0 = interpolator.channel(0, x0, x1, 0f)
+                val bgR1 = interpolator.channel(0, x0, x1, 1f)
+                val bgG0 = interpolator.channel(1, x0, x1, 0f)
+                val bgG1 = interpolator.channel(1, x0, x1, 1f)
+                val bgB0 = interpolator.channel(2, x0, x1, 0f)
+                val bgB1 = interpolator.channel(2, x0, x1, 1f)
+                val flat0 = interpolator.gain(x0, x1, 0f)
+                val flat1 = interpolator.gain(x0, x1, 1f)
+                for (px in x until end) {
+                    val w = interpolator.columnWeight[px]
+                    val bgR = bgR0 + (bgR1 - bgR0) * w
+                    val bgG = bgG0 + (bgG1 - bgG0) * w
+                    val bgB = bgB0 + (bgB1 - bgB0) * w
+                    val flat = flat0 + (flat1 - flat0) * w
+                    val i = y * width + px
+                    val r = (red[i] - bgR) * flat
+                    val g = (green[i] - bgG) * flat
+                    val b = (blue[i] - bgB) * flat
+                    red[i] = r
+                    green[i] = g
+                    blue[i] = b
+                    luma[i] = 0.25f * r * wbR + 0.5f * g + 0.25f * b * wbB
+                }
+                x = end
+            }
         }
     }
 
@@ -405,15 +514,30 @@ private class BackgroundGrid(
  * Wide blur at low cost: average [factor] x [factor] blocks, blur the small image, then interpolate back.
  * Overwrites [plane]. The result is as smooth as many full-size passes for a fraction of the work.
  */
-private fun blurScaled(plane: FloatArray, width: Int, height: Int, factor: Int, passes: Int) {
-    val sw = (width + factor - 1) / factor
-    val sh = (height + factor - 1) / factor
-    if (sw < 3 || sh < 3) {
-        val scratch = FloatArray(plane.size)
+private fun blurScaled(
+    plane: FloatArray,
+    width: Int,
+    height: Int,
+    factor: Int,
+    passes: Int,
+    fullScratch: FloatArray,
+    workspace: AstroGradeWorkspace?,
+) {
+    // A factor of 1 is a full-size box blur. Copying the plane into another 12 MB buffer does not change the result.
+    if (factor <= 1) {
+        val scratch = if (fullScratch.size >= plane.size) fullScratch else FloatArray(plane.size)
         repeat(passes) { boxBlur(plane, scratch, width, height) }
         return
     }
-    val small = FloatArray(sw * sh)
+    val sw = (width + factor - 1) / factor
+    val sh = (height + factor - 1) / factor
+    if (sw < 3 || sh < 3) {
+        val scratch = if (fullScratch.size >= plane.size) fullScratch else FloatArray(plane.size)
+        repeat(passes) { boxBlur(plane, scratch, width, height) }
+        return
+    }
+    val needed = sw * sh
+    val small = workspace?.blurSmall?.takeIf { it.size >= needed } ?: FloatArray(needed)
     parallelRows(sh) { y0, y1 ->
         for (sy in y0 until y1) {
             val yStart = sy * factor
@@ -430,7 +554,7 @@ private fun blurScaled(plane: FloatArray, width: Int, height: Int, factor: Int, 
             }
         }
     }
-    val scratch = FloatArray(small.size)
+    val scratch = workspace?.blurScratch?.takeIf { it.size >= needed } ?: FloatArray(needed)
     repeat(passes) { boxBlur(small, scratch, sw, sh) }
     val inverse = 1f / factor
     parallelRows(height) { y0, y1 ->
@@ -484,7 +608,8 @@ fun parallelRows(height: Int, body: (Int, Int) -> Unit) {
         body(0, height)
         return
     }
-    val chunks = max(2, min(8, Runtime.getRuntime().availableProcessors()))
+    // The stack and the video grade at the same time. Four workers leave room for both instead of oversubscribing the phone.
+    val chunks = max(2, min(4, Runtime.getRuntime().availableProcessors()))
     val per = (height + chunks - 1) / chunks
     IntStream.range(0, chunks).parallel().forEach { chunk ->
         val start = chunk * per
@@ -492,3 +617,41 @@ fun parallelRows(height: Int, body: (Int, Int) -> Unit) {
         if (start < end) body(start, end)
     }
 }
+
+/** Coarse background map used by both the CPU grade and the GPU grade. */
+class GradeGrid(
+    val cell: Int,
+    val columns: Int,
+    val rows: Int,
+    val values: Array<FloatArray>,
+    val flat: FloatArray,
+    val median: FloatArray,
+)
+
+fun measureGradeGrid(red: FloatArray, green: FloatArray, blue: FloatArray, width: Int, height: Int): GradeGrid {
+    val grid = BackgroundGrid.measure(arrayOf(red, green, blue), width, height)
+    return GradeGrid(grid.cell, grid.columns, grid.rows, grid.values, grid.flat, grid.median)
+}
+
+fun gradeNoiseSigma(luma: FloatArray, width: Int, height: Int): Float = noiseSigma(luma, width, height)
+
+fun gradeStarBalance(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    luma: FloatArray,
+    sigma: Float,
+    skyR: Float,
+    skyB: Float,
+): Pair<Float, Float> = starBalance(red, green, blue, luma, sigma, skyR, skyB)
+
+fun crispTonePositive(): FloatArray = TONE_POSITIVE
+
+fun crispToneNegative(): FloatArray = TONE_NEGATIVE
+
+const val CRISP_TONE_STEPS = TONE_STEPS
+const val CRISP_SKY_EDGE = 2.3f
+const val CRISP_SATURATION = SATURATION
+val CRISP_SKY_TINT_R = SKY_TINT_R
+val CRISP_SKY_TINT_G = SKY_TINT_G
+val CRISP_SKY_TINT_B = SKY_TINT_B

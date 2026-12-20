@@ -7,9 +7,11 @@ import com.meteorcam.session.stack.selectKth
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.RawFrameBuffer
 import com.meteorcam.session.stack.RunningStack
+import com.meteorcam.session.stack.applyFieldRotation
 import com.meteorcam.session.stack.Star
 import com.meteorcam.session.stack.readFloatSamples
 import com.meteorcam.session.stack.selectDark
+import com.meteorcam.session.stack.rotationStep
 import com.meteorcam.session.stack.translation
 import com.meteorcam.session.stack.writeFloatSamples
 import org.junit.Assert.assertEquals
@@ -53,6 +55,22 @@ class StackMathTest {
     }
 
     @Test
+    fun aHotDarkPixelIsLeftOutOfTheMean() {
+        val width = 8
+        val height = 8
+        val dark = FloatArray(width * height) { 10f }
+        dark[3 * width + 3] = 80f
+        val frame = ShortArray(width * height) { 20 }
+        frame[3 * width + 3] = 200
+        val stack = RunningStack(width, height)
+        assertTrue(stack.add(frame, dark, align = false).integrated)
+        assertEquals(0, stack.count[3 * width + 3])
+        assertEquals(10f, stack.mean[3 * width + 4], 0.01f)
+        stack.releaseWorkingBuffers()
+        assertEquals(10f, stack.mean[3 * width + 4], 0.01f)
+    }
+
+    @Test
     fun shiftedFrameLandsOnTheReferenceStars() {
         val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40))
         val second = field(64, 64, listOf(16 to 8, 32 to 8, 16 to 24, 48 to 40))
@@ -62,6 +80,45 @@ class StackMathTest {
         assertTrue(added.integrated)
         assertEquals(8, added.shiftX)
         assertEquals(0, added.shiftY)
+        assertTrue(stack.mean[8 * 64 + 8] > 100f)
+    }
+
+    @Test
+    fun aSmallSkyTurnIsMeasuredAndStackedBackToAPoint() {
+        val origin = listOf(16 to 16, 96 to 20, 24 to 100, 104 to 96, 64 to 60)
+        val angle = Math.toRadians(1.4).toFloat()
+        val turned = origin.map { (x, y) ->
+            val dx = x - 64f
+            val dy = y - 64f
+            val rx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 64f
+            val ry = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 64f
+            rx to ry
+        }
+        val reference = origin.map { Star(it.first.toFloat(), it.second.toFloat(), 1) }
+        val current = turned.map { Star(it.first, it.second, 1) }
+        val measured = rotationStep(reference, current, 0f, 0f)
+        assertEquals(angle, measured, 0.01f)
+
+        val stack = RunningStack(128, 128)
+        assertTrue(stack.add(blobField(128, 128, origin.map { it.first.toFloat() to it.second.toFloat() }), null, true).integrated)
+        val added = stack.add(blobField(128, 128, turned), null, true)
+        assertTrue(added.integrated)
+        assertTrue("corner star ${stack.mean[16 * 128 + 16]}", stack.mean[16 * 128 + 16] > 400f)
+        assertTrue("turned copy should land back on the first star", stack.mean[16 * 128 + 16] > stack.mean[20 * 128 + 16])
+    }
+
+    @Test
+    fun aShortShutterStacksWithTranslationOnly() {
+        assertFalse(applyFieldRotation(500_000_000L))
+        assertTrue(applyFieldRotation(2_000_000_000L))
+        val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40, 48 to 16))
+        val second = field(64, 64, listOf(10 to 9, 26 to 9, 10 to 25, 42 to 41, 50 to 17))
+        val stack = RunningStack(64, 64, applyRotation = false)
+        assertTrue(stack.add(first, dark = null, align = true).integrated)
+        val added = stack.add(second, dark = null, align = true)
+        assertTrue(added.integrated)
+        assertEquals(2, added.shiftX)
+        assertEquals(1, added.shiftY)
         assertTrue(stack.mean[8 * 64 + 8] > 100f)
     }
 
@@ -226,6 +283,15 @@ class StackMathTest {
     }
 
     @Test
+    fun aLargeRawQueueIsShortenedToFitTheHeap() {
+        val rawBytes = 4032L * 3024L * 2L
+        val reserved = 380L * 1024L * 1024L
+        val heap = 512L * 1024L * 1024L
+        assertEquals(2, com.meteorcam.session.stack.safeBufferFrames(6, rawBytes, reserved, heap))
+        assertEquals(3, com.meteorcam.session.stack.safeBufferFrames(3, 1024L, 0L, heap))
+    }
+
+    @Test
     fun fullBufferRejectsTheNextFrame() {
         val buffer = RawFrameBuffer(2)
         assertTrue(buffer.offer(shortArrayOf(1)))
@@ -249,6 +315,25 @@ class StackMathTest {
     private fun field(width: Int, height: Int, stars: List<Pair<Int, Int>>): ShortArray {
         val samples = ShortArray(width * height)
         for ((x, y) in stars) samples[y * width + x] = 4000
+        return samples
+    }
+
+    private fun blobField(width: Int, height: Int, stars: List<Pair<Float, Float>>): ShortArray {
+        val samples = ShortArray(width * height) { 20 }
+        for ((cx, cy) in stars) {
+            val x0 = cx.toInt()
+            val y0 = cy.toInt()
+            for (y in (y0 - 2)..(y0 + 2)) {
+                for (x in (x0 - 2)..(x0 + 2)) {
+                    if (x !in 0 until width || y !in 0 until height) continue
+                    val dx = x - cx
+                    val dy = y - cy
+                    val value = (20 + 3500 * kotlin.math.exp((-0.5f * (dx * dx + dy * dy)).toDouble())).toInt()
+                    val index = y * width + x
+                    if (value > samples[index]) samples[index] = value.toShort()
+                }
+            }
+        }
         return samples
     }
 }

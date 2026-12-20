@@ -75,7 +75,8 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 
 ## Grading and adaptive UI
 
-- `astroGrade` (`AstroToner.kt`) renders both the stack preview and timelapse frames from 2x2-binned linear RGB. It measures sky and vignetting on a coarse low-percentile grid and removes it, so the whole frame sits on one level. The sky is lifted to a dark-blue pedestal instead of being clipped to black, noise below it is compressed softly, colour is blurred more than brightness, and a moderate saturation boost keeps stars coloured. The tone curve is a lookup table; row loops run in parallel. `AstroSmoothing` carries noise and white-balance estimates between timelapse frames to avoid flicker. The stack preview is graded at half resolution and written at sensor size.
+- `astroGrade` (`AstroToner.kt`) renders the stack preview from 2x2-binned linear RGB. It measures sky and vignetting on a coarse low-percentile grid and removes it, so the whole frame sits on one level. The sky is lifted to a dark-blue pedestal instead of being clipped to black, noise below it is compressed softly, colour is blurred more than brightness, and a moderate saturation boost keeps stars coloured. The tone curve is a lookup table; row loops run in parallel. `AstroSmoothing` carries noise and white-balance estimates between timelapse frames to avoid flicker. The stack preview is graded at half resolution and written at sensor size.
+- Timelapse frames use the lighter crisp grade. Stacking stays on the CPU. The crisp flatten, sky blur, and tone run on the GPU through `GpuCrispGrade` when GLES compute is available, and fall back to the CPU otherwise. `docs/PROCESSING.md` is the process map.
 - `AdaptiveDensity` (`ui/AdaptiveDensity.kt`) scales all dp and sp when the screen has fewer dp than the Pixel 6a, which leaves its layout unchanged.
 
 ### Sky smoothing
