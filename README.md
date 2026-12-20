@@ -39,8 +39,8 @@ Build a release APK:
 The APK is named using the app version and build type. For example:
 
 ```text
-app/build/outputs/apk/debug/0.0.30-beta-debug.apk
-app/build/outputs/apk/release/0.0.30-beta-release.apk
+app/build/outputs/apk/debug/0.0.32-beta-debug.apk
+app/build/outputs/apk/release/0.0.32-beta-release.apk
 ```
 
 The current release build is minified and signed with the debug key for local installation. Configure a proper release keystore before publishing.
