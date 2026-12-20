@@ -44,6 +44,25 @@ fun safeBufferFrames(requested: Int, rawBytes: Long, reservedBytes: Long, heapBy
 
 fun rawSample(sample: Short): Int = sample.toInt() and 0xFFFF
 
+/**
+ * A covered dark sits near the sensor black level. A leak, an uncovered lens, or a lit room
+ * lifts the median well above that floor, and subtracting it drives the sky negative.
+ */
+fun darkLooksCovered(dark: FloatArray, blackLevel: Float): Boolean {
+    if (dark.size < 16) return false
+    val sample = FloatArray(dark.size / 7 + 1)
+    var n = 0
+    var i = 0
+    while (i < dark.size) {
+        sample[n++] = dark[i]
+        i += 7
+    }
+    java.util.Arrays.sort(sample, 0, n)
+    val median = sample[n / 2]
+    val black = blackLevel.coerceAtLeast(0f)
+    return median <= black + 16f
+}
+
 data class Star(val x: Float, val y: Float, val score: Int)
 
 data class AddResult(
@@ -70,9 +89,13 @@ class RunningStack(
     private val maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     private val applyRotation: Boolean = true,
 ) {
-    val mean = FloatArray(width * height)
-    var count = IntArray(width * height)
+    var mean = FloatArray(width * height)
         private set
+    // One unsigned 16-bit count per pixel. A 0.5 s run would need more than 9 hours to fill it.
+    var count = ShortArray(width * height)
+        private set
+
+    fun samplesAt(index: Int): Int = count[index].toInt() and 0xFFFF
     var integrated: Int = 0
         private set
     private var referenceStars: List<Star>? = null
@@ -121,12 +144,23 @@ class RunningStack(
 
     /** Drops buffers the finished mean no longer needs, so the preview can be graded inside the heap. */
     fun releaseWorkingBuffers() {
-        count = IntArray(0)
+        count = ShortArray(0)
         hot = null
         hotFor = null
         starBins = null
         starScratch = null
         referenceStars = null
+    }
+
+    /** The mean is already on disk. Dropping it frees a full-size plane before the still is graded. */
+    fun releaseMean() {
+        mean = FloatArray(0)
+    }
+
+    private fun bump(destination: Int): Int {
+        val next = ((count[destination].toInt() and 0xFFFF) + 1).coerceAtMost(65535)
+        count[destination] = next.toShort()
+        return next
     }
 
     private fun darkExcess(dark: FloatArray, index: Int): Float {
@@ -244,8 +278,7 @@ class RunningStack(
                     for (x in xStart until xEnd) {
                         val destination = destinationRow + x
                         val value = rawSample(samples[sourceRow + x]).toFloat()
-                        val next = count[destination] + 1
-                        count[destination] = next
+                        val next = bump(destination)
                         val previous = mean[destination]
                         mean[destination] = previous + (value - previous) / next.toFloat()
                     }
@@ -255,8 +288,7 @@ class RunningStack(
                         if (skip!![source]) continue
                         val destination = destinationRow + x
                         val value = rawSample(samples[source]).toFloat() - dark[source]
-                        val next = count[destination] + 1
-                        count[destination] = next
+                        val next = bump(destination)
                         val previous = mean[destination]
                         mean[destination] = previous + (value - previous) / next.toFloat()
                     }
@@ -280,8 +312,7 @@ class RunningStack(
     }
 
     private fun blend(destination: Int, value: Float) {
-        val next = count[destination] + 1
-        count[destination] = next
+        val next = bump(destination)
         val delta = value - mean[destination]
         mean[destination] = mean[destination] + delta / next.toFloat()
     }
@@ -331,8 +362,7 @@ class RunningStack(
                     }
                     val destination = destinationRow + x
                     val value = top * (1f - ty) + bottom * ty
-                    val next = count[destination] + 1
-                    count[destination] = next
+                    val next = bump(destination)
                     val previous = mean[destination]
                     mean[destination] = previous + (value - previous) / next.toFloat()
                 }

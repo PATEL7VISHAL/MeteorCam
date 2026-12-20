@@ -44,10 +44,6 @@ internal class GpuCrispGrade(
     private var pBlurV = 0
     private var pTone = 0
     private val buffers = IntArray(13)
-    private val redFlat = FloatArray(size)
-    private val greenFlat = FloatArray(size)
-    private val blueFlat = FloatArray(size)
-    private val pixels = IntArray(size)
     private var floatUpload: ByteBuffer? = null
 
     fun grade(
@@ -56,8 +52,9 @@ internal class GpuCrispGrade(
         blue: FloatArray,
         luma: FloatArray,
         smoothing: AstroSmoothing,
+        pixels: IntArray,
     ): IntArray? {
-        if (failed || width < 2 || height < 2) return null
+        if (failed || width < 2 || height < 2 || pixels.size < size) return null
         return try {
             if (!ensure()) return null
             val grid = measureGradeGrid(red, green, blue, width, height)
@@ -69,16 +66,18 @@ internal class GpuCrispGrade(
             uploadGrid(grid)
             flatten(grid, wbR, wbB)
             download(BUF_LUMA, luma)
-            download(BUF_RED, redFlat)
-            download(BUF_GREEN, greenFlat)
-            download(BUF_BLUE, blueFlat)
+            // Flattened colour is only needed on the CPU for noise and star balance.
+            // Writing it back into the caller planes avoids a second full-size RGB copy.
+            download(BUF_RED, red)
+            download(BUF_GREEN, green)
+            download(BUF_BLUE, blue)
             val sigma = gradeNoiseSigma(luma, width, height)
-            val stars = gradeStarBalance(redFlat, greenFlat, blueFlat, luma, sigma, wbR, wbB)
+            val stars = gradeStarBalance(red, green, blue, luma, sigma, wbR, wbB)
             smoothing.blend(sigma, stars.first, stars.second)
             val sigmaUsed = max(smoothing.sigma, 0.25f)
             blur()
             tone(sigmaUsed, smoothing.wbR, smoothing.wbB)
-            downloadPixels()
+            downloadPixels(pixels)
             pixels
         } catch (error: Throwable) {
             android.util.Log.e("MeteorCam", "GPU crisp grade failed, using the CPU grade", error)
@@ -267,11 +266,11 @@ internal class GpuCrispGrade(
         GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
     }
 
-    private fun downloadPixels() {
+    private fun downloadPixels(dest: IntArray) {
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, buffers[BUF_PIX])
         val mapped = GLES31.glMapBufferRange(GLES31.GL_SHADER_STORAGE_BUFFER, 0, size * 4, GLES31.GL_MAP_READ_BIT) as? ByteBuffer
             ?: error("GPU pixel read failed")
-        mapped.order(ByteOrder.nativeOrder()).asIntBuffer().get(pixels)
+        mapped.order(ByteOrder.nativeOrder()).asIntBuffer().get(dest, 0, size)
         GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
     }
 

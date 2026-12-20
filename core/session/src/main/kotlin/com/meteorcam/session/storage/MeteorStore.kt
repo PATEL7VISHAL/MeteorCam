@@ -14,7 +14,6 @@ import com.meteorcam.session.model.SessionSummary
 import com.meteorcam.session.model.PhoneThroughput
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.analysis.sessionDirectoryName
-import com.meteorcam.session.stack.readFloatSamples
 import com.meteorcam.session.stack.writeFloatSamples
 import kotlinx.serialization.json.Json
 import java.io.IOException
@@ -262,9 +261,29 @@ class MeteorStore(val root: Path) {
     fun readGalleryLocation(sessionDir: Path): String? = readIfExists(sessionDir.resolve(SessionLayout.MASTER_DIR).resolve("gallery.txt"))
 
     fun readFloatFile(path: Path, expected: Int): FloatArray? {
-        if (!Files.isRegularFile(path)) return null
+        if (!Files.isRegularFile(path) || expected <= 0) return null
         return try {
-            readFloatSamples(Files.readAllBytes(path), expected)
+            Files.newInputStream(path).use { input ->
+                val samples = FloatArray(expected)
+                val chunk = ByteArray(16 * 1024)
+                val buffer = java.nio.ByteBuffer.wrap(chunk).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                var index = 0
+                while (index < expected) {
+                    val want = minOf(chunk.size, (expected - index) * 4)
+                    var got = 0
+                    while (got < want) {
+                        val n = input.read(chunk, got, want - got)
+                        if (n < 0) return null
+                        got += n
+                    }
+                    buffer.clear()
+                    buffer.limit(want)
+                    val floats = want / 4
+                    buffer.asFloatBuffer().get(samples, index, floats)
+                    index += floats
+                }
+                samples
+            }
         } catch (_: Exception) {
             null
         }

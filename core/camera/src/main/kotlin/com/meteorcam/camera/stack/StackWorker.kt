@@ -18,14 +18,14 @@ internal class StackWorker(
     val width: Int,
     val height: Int,
     capacity: Int,
-    private val dark: FloatArray?,
+    private var dark: FloatArray?,
     private val align: Boolean,
     maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     applyRotation: Boolean = true,
     val integrating: Boolean = true,
     makeFrame: ((ShortArray) -> GradedFrame?)? = null,
     encodeFrame: ((GradedFrame) -> Unit)? = null,
-    private val workspace: TimelapseWorkspace? = null,
+    private var workspace: TimelapseWorkspace? = null,
 ) {
     private val buffer = RawFrameBuffer(capacity)
     private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames, applyRotation) else null
@@ -111,6 +111,9 @@ internal class StackWorker(
         clearSamplePool()
         stack?.releaseWorkingBuffers()
         workspace?.release()
+        // Drop the video planes here. The still preview needs that heap.
+        workspace = null
+        dark = null
         return stack ?: RunningStack(0, 0)
     }
 
@@ -306,10 +309,12 @@ internal fun binnedFramePixels(
         }
     }
     temporal?.blend(red, green, blue)
-    val gpuPixels = if (crisp) reuse?.gpu?.grade(red, green, blue, reuse.grade.luma, smoothing) else null
-    val pixels = gpuPixels ?: astroGrade(red, green, blue, binWidth, binHeight, smoothing, crisp, reuse?.grade)
     val owned = reuse?.nextPixels() ?: IntArray(binWidth * binHeight)
-    System.arraycopy(pixels, 0, owned, 0, binWidth * binHeight)
+    val gpuPixels = if (crisp) reuse?.gpu?.grade(red, green, blue, reuse.grade.luma, smoothing, owned) else null
+    if (gpuPixels == null) {
+        val pixels = astroGrade(red, green, blue, binWidth, binHeight, smoothing, crisp, reuse?.grade)
+        if (pixels !== owned) System.arraycopy(pixels, 0, owned, 0, binWidth * binHeight)
+    }
     return GradedFrame(owned, binWidth, binHeight, orientationDegrees)
 }
 
@@ -441,8 +446,8 @@ private fun quadRgb(s0: Float, s1: Float, s2: Float, s3: Float, phase: IntArray,
 }
 
 /**
- * Stack preview. The mean is binned 2x2, graded with [astroGrade] and scaled back to the sensor size,
- * which keeps the file the same size while averaging down read noise that the stack has not removed.
+ * Stack preview. The still is graded at the sensor size so stars stay sharp.
+ * If that does not fit in the heap, the mean is binned 2x2 and scaled back.
  */
 internal fun writeStackPreview(
     store: MeteorStore,
@@ -454,52 +459,173 @@ internal fun writeStackPreview(
     orientationDegrees: Int,
     levelScale: Float = 1f,
     crisp: Boolean = false,
+    blackLevel: Float = 0f,
+    darkSubtracted: Boolean = true,
+    fullResolution: Boolean = true,
+    releaseMean: (() -> Unit)? = null,
 ) {
     if (width < 4 || height < 4 || mean.size < width * height) return
-    val pattern = colorFilter ?: "RGGB"
-    val phase = phaseOf(pattern)
-    val binWidth = width / 2
-    val binHeight = height / 2
-    val workspace = TimelapseWorkspace(binWidth, binHeight, gpu = false, pixelSlots = 0)
-    val red = workspace.red
-    val green = workspace.green
-    val blue = workspace.blue
-    parallelRows(binHeight) { from, to ->
-        val quad = FloatArray(3)
-        for (oy in from until to) {
-            val row = oy * 2 * width
-            for (ox in 0 until binWidth) {
-                val i = row + ox * 2
-                quadRgb(
-                    mean[i] * levelScale,
-                    mean[i + 1] * levelScale,
-                    mean[i + width] * levelScale,
-                    mean[i + width + 1] * levelScale,
-                    phase,
-                    quad,
-                )
-                val index = oy * binWidth + ox
-                red[index] = quad[0]
-                green[index] = quad[1]
-                blue[index] = quad[2]
-            }
+    val bias = if (darkSubtracted) 0f else blackLevel
+    if (fullResolution) {
+        try {
+            writeGradedPreview(
+                store, file, mean, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
+                bin = false, releaseMean = releaseMean,
+            )
+            return
+        } catch (_: OutOfMemoryError) {
+            System.gc()
         }
     }
-    val pixels = astroGrade(red, green, blue, binWidth, binHeight, crisp = crisp, workspace = workspace.grade)
-    var bitmap = upright(Bitmap.createBitmap(pixels, binWidth, binHeight, Bitmap.Config.ARGB_8888), orientationDegrees, evenSize = false)
+    val source = if (mean.size >= width * height) {
+        mean
+    } else {
+        store.readFloatFile(file.resolveSibling("stack.f32"), width * height) ?: return
+    }
+    writeGradedPreview(
+        store, file, source, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
+        bin = true, releaseMean = if (source === mean) releaseMean else null,
+    )
+}
+
+private fun writeGradedPreview(
+    store: MeteorStore,
+    file: java.nio.file.Path,
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    colorFilter: String?,
+    orientationDegrees: Int,
+    levelScale: Float,
+    crisp: Boolean,
+    bias: Float,
+    bin: Boolean,
+    releaseMean: (() -> Unit)? = null,
+) {
+    val pattern = colorFilter ?: "RGGB"
+    val outWidth = if (bin) width / 2 else width
+    val outHeight = if (bin) height / 2 else height
+    // Grade first, then drop the colour planes and the mean before the bitmap copy.
+    // Holding all of those at once is what overflowed the 512 MB heap on a 12 MP still.
+    val pixels: IntArray
+    run {
+        val red = FloatArray(outWidth * outHeight)
+        val green = FloatArray(outWidth * outHeight)
+        val blue = FloatArray(outWidth * outHeight)
+        if (bin) {
+            val phase = phaseOf(pattern)
+            parallelRows(outHeight) { from, to ->
+                val quad = FloatArray(3)
+                for (oy in from until to) {
+                    val row = oy * 2 * width
+                    for (ox in 0 until outWidth) {
+                        val i = row + ox * 2
+                        quadRgb(
+                            calibrated(mean[i], bias, levelScale),
+                            calibrated(mean[i + 1], bias, levelScale),
+                            calibrated(mean[i + width], bias, levelScale),
+                            calibrated(mean[i + width + 1], bias, levelScale),
+                            phase,
+                            quad,
+                        )
+                        val index = oy * outWidth + ox
+                        red[index] = quad[0]
+                        green[index] = quad[1]
+                        blue[index] = quad[2]
+                    }
+                }
+            }
+        } else {
+            demosaic(mean, width, height, pattern, bias, levelScale, red, green, blue)
+        }
+        releaseMean?.invoke()
+        val grade = com.meteorcam.session.stack.AstroGradeWorkspace(outWidth, outHeight)
+        pixels = astroGrade(red, green, blue, outWidth, outHeight, crisp = crisp, workspace = grade)
+    }
+    var bitmap = upright(Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888), orientationDegrees, evenSize = false)
     try {
-        val scaled = Bitmap.createScaledBitmap(bitmap, bitmap.width * 2, bitmap.height * 2, true)
-        if (scaled !== bitmap) {
-            bitmap.recycle()
-            bitmap = scaled
+        if (bin) {
+            val scaled = Bitmap.createScaledBitmap(bitmap, bitmap.width * 2, bitmap.height * 2, true)
+            if (scaled !== bitmap) {
+                bitmap.recycle()
+                bitmap = scaled
+            }
         }
         store.writeAtomically(file) { output ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
         }
     } finally {
         bitmap.recycle()
-        workspace.release()
     }
+}
+
+private fun calibrated(value: Float, bias: Float, levelScale: Float): Float = (value - bias) * levelScale
+
+private fun demosaic(
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    pattern: String,
+    bias: Float,
+    levelScale: Float,
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+) {
+    parallelRows(height) { from, to ->
+        for (y in from until to) {
+            for (x in 0 until width) {
+                val i = y * width + x
+                val channel = bayerChannel(x, y, pattern)
+                val value = calibrated(mean[i], bias, levelScale)
+                when (channel) {
+                    0 -> {
+                        red[i] = value
+                        green[i] = neighborAverage(mean, width, height, x, y, pattern, 1, bias, levelScale)
+                        blue[i] = neighborAverage(mean, width, height, x, y, pattern, 2, bias, levelScale)
+                    }
+                    2 -> {
+                        blue[i] = value
+                        green[i] = neighborAverage(mean, width, height, x, y, pattern, 1, bias, levelScale)
+                        red[i] = neighborAverage(mean, width, height, x, y, pattern, 0, bias, levelScale)
+                    }
+                    else -> {
+                        green[i] = value
+                        red[i] = neighborAverage(mean, width, height, x, y, pattern, 0, bias, levelScale)
+                        blue[i] = neighborAverage(mean, width, height, x, y, pattern, 2, bias, levelScale)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun neighborAverage(
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    pattern: String,
+    channel: Int,
+    bias: Float,
+    levelScale: Float,
+): Float {
+    var sum = 0f
+    var count = 0
+    for (dy in -1..1) {
+        val yy = y + dy
+        if (yy !in 0 until height) continue
+        for (dx in -1..1) {
+            if (dx == 0 && dy == 0) continue
+            val xx = x + dx
+            if (xx !in 0 until width) continue
+            if (bayerChannel(xx, yy, pattern) != channel) continue
+            sum += calibrated(mean[yy * width + xx], bias, levelScale)
+            count += 1
+        }
+    }
+    return if (count == 0) 0f else sum / count
 }
 
 /** Maps a sensor's white level onto the 10-bit range (Pixel 6a: 1023) that the grading thresholds were tuned for. */

@@ -51,7 +51,7 @@ class StackMathTest {
         assertEquals(3, stack.integrated)
         assertEquals(60f, stack.mean[0], 0.001f)
         assertEquals(-30f, stack.mean[2], 0.001f)
-        assertEquals(3, stack.count[0])
+        assertEquals(3, stack.samplesAt(0))
     }
 
     @Test
@@ -64,7 +64,7 @@ class StackMathTest {
         frame[3 * width + 3] = 200
         val stack = RunningStack(width, height)
         assertTrue(stack.add(frame, dark, align = false).integrated)
-        assertEquals(0, stack.count[3 * width + 3])
+        assertEquals(0, stack.samplesAt(3 * width + 3))
         assertEquals(10f, stack.mean[3 * width + 4], 0.01f)
         stack.releaseWorkingBuffers()
         assertEquals(10f, stack.mean[3 * width + 4], 0.01f)
@@ -280,6 +280,14 @@ class StackMathTest {
         assertTrue(next.integrated)
         assertEquals(0, next.shiftX)
         assertEquals(0, next.shiftY)
+    }
+
+    @Test
+    fun aCoveredDarkStaysNearTheBlackLevel() {
+        val covered = FloatArray(64) { 66f + (it % 3) }
+        val leaked = FloatArray(64) { 120f }
+        assertTrue(com.meteorcam.session.stack.darkLooksCovered(covered, 64f))
+        assertFalse(com.meteorcam.session.stack.darkLooksCovered(leaked, 64f))
     }
 
     @Test

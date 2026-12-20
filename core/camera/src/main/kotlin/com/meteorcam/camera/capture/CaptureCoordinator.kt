@@ -285,6 +285,8 @@ class CaptureCoordinator(private val context: Context) {
                         deviceRotation = deviceRotation(context),
                         facingBack = camera.lensFacing != "FRONT",
                     ),
+                    blackLevel = com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
+                    darkSubtracted = record.darkSubtracted,
                 )
             }.isSuccess
             if (!wrote || !java.nio.file.Files.isRegularFile(preview)) continue
@@ -441,6 +443,7 @@ class CaptureCoordinator(private val context: Context) {
         exposureNs: Long? = null,
         iso: Int? = null,
         warmupFrames: Int = 0,
+        cameraId: String? = null,
     ) {
         if (_capture.value.phase == EnginePhase.CAPTURING || pending.get() != null) return
         if (frameCount !in 1..300) {
@@ -451,7 +454,9 @@ class CaptureCoordinator(private val context: Context) {
             _capture.value = _capture.value.copy(message = "Warm-up uses between 0 and 50 frames.")
             return
         }
-        val camera = selectedCamera()
+        val camera = cameraId?.let { id ->
+            _capability.value?.cameras?.firstOrNull { it.cameraId == id && it.error == null }
+        } ?: selectedCamera()
         val live = _settings.value
         val meter = _viewMeter.value
         val chosen = if (exposureNs != null && iso != null) {
@@ -477,7 +482,9 @@ class CaptureCoordinator(private val context: Context) {
             if (shutterFollowsScene(base)) base = lockShutter(base, last.first)
             if (isoFollowsScene(base)) base = lockIso(base, last.second)
         }
-        val settings = lockedCaptureSettings(base, meter)
+        val settings = lockedCaptureSettings(base, meter).let { locked ->
+            if (camera != null) locked.copy(cameraId = camera.cameraId) else locked
+        }
         val built = buildPlan(settings, camera)
         val plan = built.plan
         val exposure = plan?.exposureTimeNs
@@ -621,6 +628,25 @@ class CaptureCoordinator(private val context: Context) {
                 }
             }
         }
+    }
+
+    fun darkLooksCovered(
+        choice: com.meteorcam.session.stack.DarkChoice,
+        camera: CameraCapability,
+        rawWidth: Int,
+        rawHeight: Int,
+    ): Boolean {
+        val crop = choice.crop
+        val expected = if (crop != null) rawWidth * rawHeight else choice.record.width * choice.record.height
+        val data = store.readFloatFile(
+            store.darksDir.resolve(choice.record.id).resolve("master.f32"),
+            expected,
+        ) ?: return false
+        val samples = if (crop != null) com.meteorcam.session.stack.cropFloats(data, rawWidth, crop) else data
+        return com.meteorcam.session.stack.darkLooksCovered(
+            samples,
+            com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
+        )
     }
 
     fun refreshFiles() {

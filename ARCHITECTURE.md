@@ -66,7 +66,7 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 ## Presets, dark flow and release build
 
 - Quick presets (`QuickPresets.kt`) are generated from the camera limits into `presets.json`; user presets are kept on regeneration.
-- The camera screen checks for a matching dark when the shutter is pressed, before any countdown. Choosing a dark locks shutter and ISO. The Dark tab uses the last light capture's values when shutter or ISO is automatic.
+- The camera screen checks for a matching dark when the shutter is pressed, before any countdown. Choosing a dark locks shutter and ISO. The Dark tab copies the camera lens, shutter, and ISO once when it opens, then keeps its own lens and exposure. Changing those Dark controls does not change the camera screen. The Dark tab uses the last light capture's values when shutter or ISO is automatic.
 - `assembleRelease` is minified and signed with the debug key for local installs. Use a real keystore to publish.
 
 ## Post-processing threads
@@ -75,7 +75,7 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 
 ## Grading and adaptive UI
 
-- `astroGrade` (`AstroToner.kt`) renders the stack preview from 2x2-binned linear RGB. It measures sky and vignetting on a coarse low-percentile grid and removes it, so the whole frame sits on one level. The sky is lifted to a dark-blue pedestal instead of being clipped to black, noise below it is compressed softly, colour is blurred more than brightness, and a moderate saturation boost keeps stars coloured. The tone curve is a lookup table; row loops run in parallel. `AstroSmoothing` carries noise and white-balance estimates between timelapse frames to avoid flicker. The stack preview is graded at half resolution and written at sensor size.
+- `astroGrade` (`AstroToner.kt`) renders the stack preview from demosaiced linear RGB. It measures sky and vignetting on a coarse low-percentile grid and removes it, so the whole frame sits on one level. The sky is lifted to a dark-blue pedestal instead of being clipped to black, noise below it is compressed softly, colour is blurred more than brightness, and a moderate saturation boost keeps stars coloured. The tone curve is a lookup table; row loops run in parallel. `AstroSmoothing` carries noise and white-balance estimates between timelapse frames to avoid flicker. The stack preview is graded at the sensor size. The mean and the colour planes are released as soon as the next stage no longer needs them, and the still falls back to half resolution only if that full-size grade still does not fit in the heap.
 - Timelapse frames use the lighter crisp grade. Stacking stays on the CPU. The crisp flatten, sky blur, and tone run on the GPU through `GpuCrispGrade` when GLES compute is available, and fall back to the CPU otherwise. `docs/PROCESSING.md` is the process map.
 - `AdaptiveDensity` (`ui/AdaptiveDensity.kt`) scales all dp and sp when the screen has fewer dp than the Pixel 6a, which leaves its layout unchanged.
 

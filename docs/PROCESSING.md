@@ -80,6 +80,8 @@ A dark is used only when it matches:
 
 The dark is not scaled to a different exposure. A scaled dark would also scale the bias, and bias does not follow exposure. If nothing matches, the stack is still built, without dark subtraction, and the report says so. A 2× crop lens can fall back to the full-frame dark of its base lens, cropped to the same center.
 
+A covered dark sits near the sensor black level. If the master is brighter than that, the lens still saw light. Subtracting it drives the sky negative and leaves only the brightest stars. That dark is kept in the library, but a later session does not subtract it, and the report says to capture the dark again with the lens covered.
+
 Dark frames themselves are averaged with alignment off. There are no stars to match.
 
 ### Star lock
@@ -116,7 +118,7 @@ This does not lower the quality of frames that match. They are aligned the same 
 
 ### The still you see
 
-At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. The preview does not use the GPU path.
+At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. The preview is graded at the sensor size so stars stay sharp. The mean is released after demosaic, and the colour planes are dropped before the bitmap is built, so that full-size grade can stay inside the heap. If it still does not fit, the mean is binned 2×2 and scaled back. The preview does not use the GPU path.
 
 ## Timelapse
 
@@ -154,7 +156,7 @@ Before encoding, each RAW frame is turned into an upright colour image:
 
 The stack and the video share one copy of each RAW frame and one master dark. Each path subtracts that dark while it reads the pixels. A separate subtracted copy is not built: it would add another full-size float frame for every queued exposure, and both paths still have to read every pixel. When stacking is on, the same dark is removed from the video. A timelapse with stacking off still uses a matching dark when one exists.
 
-The video grader reuses one set of working buffers for the whole run, including the GPU context and a three-slot pixel ring. Allocating those planes again for every 0.5 s frame filled the heap, and then both the stack and the video lost frames. Finished RAW copies are reused the same way, and only one spare copy is kept. The hot-pixel mask is packed to one bit per pixel and measured from the dark without a second full-size scratch frame. After the last frame, the GPU context, the video encoder, the video buffers, and the stack’s working counts are released before the preview is graded. The preview workspace does not keep a pixel ring.
+The video grader reuses one set of working buffers for the whole run, including the GPU context and a three-slot pixel ring. Allocating those planes again for every 0.5 s frame filled the heap, and then both the stack and the video lost frames. The GPU path writes flattened colour back into those same RGB planes, so it does not keep a second copy. Finished RAW copies are reused the same way, and only one spare copy is kept. The stack count is one unsigned short per pixel. The hot-pixel mask is packed to one bit per pixel and measured from the dark without a second full-size scratch frame. The queue length is shortened when the stack, the dark, the spare RAW, and the video buffers would not leave room. After the last frame, the GPU context, the video encoder, the video buffers, the master dark, and the stack’s working counts are released before the preview is graded. The preview workspace does not keep a pixel ring.
 5. The first frame is graded and then discarded. It only primes those estimates. It is not in the file.
 
 The phone benchmark times this same timelapse path: reused buffers, crisp grade, and the GPU when it is available. An older stored benchmark that still timed the CPU still grade will keep warning until the benchmark is run again.

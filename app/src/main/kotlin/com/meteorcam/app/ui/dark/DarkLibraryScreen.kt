@@ -1,5 +1,7 @@
 package com.meteorcam.app.ui.dark
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,8 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -27,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meteorcam.app.ui.camera.ActiveRuler
@@ -60,9 +66,9 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     val meter by coordinator.viewMeter.collectAsStateWithLifecycle()
     val presets by coordinator.presets.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { coordinator.refreshFiles() }
-    val camera = report?.cameras?.firstOrNull { it.cameraId == settings.cameraId && it.error == null }
     val busy = capture.phase == EnginePhase.CAPTURING
 
+    var darkCameraId by remember { mutableStateOf(settings.cameraId) }
     var darkShutterNs by remember { mutableLongStateOf(0L) }
     var darkIso by remember { mutableIntStateOf(settings.iso) }
     var copied by remember { mutableStateOf(false) }
@@ -70,16 +76,20 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     var darkFrames by remember { mutableIntStateOf(20) }
     var warmupFrames by remember { mutableIntStateOf(0) }
     var warmupOpen by remember { mutableStateOf(false) }
+    val camera = report?.cameras?.firstOrNull { it.cameraId == darkCameraId && it.error == null }
+        ?: report?.cameras?.firstOrNull { it.cameraId == settings.cameraId && it.error == null }
 
-    LaunchedEffect(camera?.cameraId, meter?.exposureTimeNs, meter?.iso, copied) {
-        if (copied || camera == null) return@LaunchedEffect
+    LaunchedEffect(settings.cameraId, meter?.exposureTimeNs, meter?.iso, copied) {
+        if (copied) return@LaunchedEffect
+        val source = report?.cameras?.firstOrNull { it.cameraId == settings.cameraId && it.error == null } ?: return@LaunchedEffect
         val manual = settings.copy(shutterAuto = false, isoAuto = false, exposureMode = ExposureMode.MANUAL)
         val shutter = if (shutterFollowsScene(settings)) {
-            meter?.exposureTimeNs ?: resolveExposureNs(manual, camera)
+            meter?.exposureTimeNs ?: resolveExposureNs(manual, source)
         } else {
-            resolveExposureNs(manual, camera)
+            resolveExposureNs(manual, source)
         } ?: return@LaunchedEffect
         val iso = if (isoFollowsScene(settings)) meter?.iso ?: settings.iso else settings.iso
+        darkCameraId = source.cameraId
         darkShutterNs = shutter
         darkIso = iso
         copied = true
@@ -102,8 +112,24 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     ) {
         Text("Dark Library", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Cover the lens. These shutter and ISO values belong to this screen. Changing them does not change the camera screen. " +
+            "Cover the lens. Lens, shutter, and ISO belong to this screen. Changing them does not change the camera screen. " +
                 "Warm-up frames are discarded, then the dark frames are averaged into the master.",
+        )
+        DarkLensRow(
+            cameras = report?.cameras.orEmpty(),
+            selectedId = camera?.cameraId,
+            enabled = !busy && copied,
+            onPick = { lens ->
+                darkCameraId = lens.cameraId
+                val min = lens.exposureTimeMinNs
+                val max = lens.exposureTimeMaxNs
+                if (min != null && darkShutterNs < min) darkShutterNs = min
+                if (max != null && darkShutterNs > max) darkShutterNs = max
+                val isoMin = lens.isoMin
+                val isoMax = lens.isoMax
+                if (isoMin != null && darkIso < isoMin) darkIso = isoMin
+                if (isoMax != null && darkIso > isoMax) darkIso = isoMax
+            },
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
@@ -131,7 +157,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
                 }
                 DialColumn("ISO", darkIso.toString(), dial == Dial.ISO, false) { dial = Dial.ISO }
             }
-            Box(Modifier.width(88.dp), contentAlignment = Alignment.CenterEnd) {
+            Box(Modifier.width(104.dp), contentAlignment = Alignment.CenterEnd) {
                 Box {
                     RunPill(
                         if (warmupFrames == 0) "Warm-up" else "Warm $warmupFrames",
@@ -195,6 +221,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
                     exposureNs = darkShutterNs,
                     iso = darkIso,
                     warmupFrames = warmupFrames,
+                    cameraId = camera?.cameraId,
                 )
             },
             enabled = !busy && copied && darkShutterNs > 0L,
@@ -218,6 +245,68 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
                 Instant.ofEpochMilli(dark.createdAtEpochMs).toString(),
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+    }
+}
+
+@Composable
+private fun DarkLensRow(
+    cameras: List<com.meteorcam.session.model.CameraCapability>,
+    selectedId: String?,
+    enabled: Boolean,
+    onPick: (com.meteorcam.session.model.CameraCapability) -> Unit,
+) {
+    val usable = cameras.filter { it.error == null }
+    val selected = usable.firstOrNull { it.cameraId == selectedId }
+    val faces = usable.filter { it.physicalId == null && it.cropFactor == 1 }
+        .distinctBy { it.lensFacing }
+    val lenses = usable.filter { it.lensFacing == selected?.lensFacing }.sortedBy { it.lensZoom }
+    if (faces.size <= 1 && lenses.size <= 1) return
+    val scheme = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (faces.size > 1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                faces.forEach { face ->
+                    val on = selected?.lensFacing == face.lensFacing
+                    Text(
+                        text = if (face.lensFacing == "FRONT") "Front" else "Rear",
+                        color = if (on) scheme.onPrimary else scheme.onSurface,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (on) scheme.primary else scheme.surfaceVariant)
+                            .clickable(enabled = enabled && !on) {
+                                val next = usable.firstOrNull {
+                                    it.lensFacing == face.lensFacing && it.physicalId == null && it.cropFactor == 1
+                                } ?: face
+                                onPick(next)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+        if (lenses.size > 1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                lenses.forEach { lens ->
+                    val on = lens.cameraId == selectedId
+                    val label = lens.lensLabel.ifEmpty { "1" }
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (on) scheme.primary else scheme.surfaceVariant)
+                            .clickable(enabled = enabled && !on) { onPick(lens) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (on) "${label}x" else label,
+                            color = if (on) scheme.onPrimary else scheme.onSurface,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
         }
     }
 }

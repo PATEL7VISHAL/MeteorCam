@@ -62,6 +62,8 @@ import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
 import com.meteorcam.session.stack.safeBufferFrames
 import com.meteorcam.session.stack.applyFieldRotation
+import com.meteorcam.session.stack.blackLevelOf
+import com.meteorcam.session.stack.darkLooksCovered
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.stack.cropFloats
 import com.meteorcam.session.stack.cropRectFor
@@ -314,7 +316,7 @@ class CameraEngine(
                 )
             }
             val darkRecord = darkMatch?.record
-            val darkSamples = darkMatch?.let { match ->
+            val loadedDark = darkMatch?.let { match ->
                 val matchCrop = match.crop
                 val full = if (matchCrop != null) raw.width * raw.height else outWidth * outHeight
                 val data = store.readFloatFile(
@@ -323,6 +325,9 @@ class CameraEngine(
                 )
                 if (data != null && matchCrop != null) cropFloats(data, raw.width, matchCrop) else data
             }
+            val blackLevel = blackLevelOf(camera.blackLevelPattern)
+            val darkCovered = loadedDark != null && darkLooksCovered(loadedDark, blackLevel)
+            val darkSamples = loadedDark?.takeIf { darkCovered }
             val calibrationNote = when {
                 plan.integrateAsDark ->
                     if (plan.warmupFrames > 0) {
@@ -340,8 +345,10 @@ class CameraEngine(
                     "Astro stacking is off. One JPEG is saved and a dark is not used."
                 darkRecord == null ->
                     "No master dark matches this lens, size, ISO, and exposure. The stack is not dark-subtracted."
-                darkSamples == null ->
+                loadedDark == null ->
                     "Master dark ${darkRecord.id} matched, but the file could not be read. The stack is not dark-subtracted."
+                !darkCovered ->
+                    "Master dark ${darkRecord.id} matches, but it is brighter than a covered lens, so it was not subtracted. Cover the lens fully and capture the dark again."
                 else ->
                     "Master dark ${darkRecord.id} is subtracted before alignment (${darkRecord.frameCount} dark frames, ISO ${darkRecord.iso})." +
                         if (darkMatch.crop != null) " It was cropped from the full-frame dark." else ""
@@ -391,7 +398,7 @@ class CameraEngine(
                         outHeight,
                         camera.colorFilterArrangement,
                         frameOrientation,
-                        blackLevel = com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
+                        blackLevel = blackLevel,
                         dark = darkSamples,
                         levelScale = levelScaleFor(camera.whiteLevel),
                         smoothing = gradeSmoothing,
@@ -427,13 +434,18 @@ class CameraEngine(
             }
             val pixels = outWidth.toLong() * outHeight.toLong()
             var reservedBytes = 64L * 1024L * 1024L
-            if (useStack) reservedBytes += pixels * 8L
+            // Mean is float. The per-pixel count is a short.
+            if (useStack) reservedBytes += pixels * 6L
             if (darkSamples != null) reservedBytes += pixels * 4L
             if (useStack && darkSamples != null) reservedBytes += pixels / 8L
+            if (useStack) {
+                val bins = (outWidth / 4).toLong() * (outHeight / 4).toLong()
+                reservedBytes += bins * 8L
+            }
             if (makeTimelapseFrame != null) {
                 val binPixels = pixels / 4L
-                // RGB planes, grade scratch, temporal mean, and the pixel ring. GPU storage is mostly off the Java heap.
-                reservedBytes += binPixels * 4L * 13L
+                // RGB, grade scratch, pixel ring, and the rolling average. GPU storage is off the Java heap.
+                reservedBytes += binPixels * 4L * 14L
             }
             val queueFrames = safeBufferFrames(
                 plan.processBufferFrames,
@@ -933,6 +945,9 @@ class CameraEngine(
                 )
                 store.writeDarkRecord(darkDir, record)
                 notes += "Master dark ${record.id} saved from ${stack.integrated} frames at ${record.width}x${record.height}."
+                if (!darkLooksCovered(stack.mean, blackLevelOf(camera.blackLevelPattern))) {
+                    notes += "This master dark is brighter than a covered lens. Cover the lens fully and capture it again."
+                }
             } else {
                 val record = StackRecord(
                     width = stack.width,
@@ -941,7 +956,7 @@ class CameraEngine(
                     darkSubtracted = darkSubtracted,
                     alignmentSkips = worker.alignmentSkips,
                     bufferOverflows = overflows,
-                    previewRevision = 6,
+                    previewRevision = 7,
                 )
                 store.writeStackRecord(dir, record)
                 store.writeFloatFile(dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32"), stack.mean)
@@ -962,6 +977,9 @@ class CameraEngine(
                             facingBack = camera.lensFacing != "FRONT",
                         ),
                         levelScale = levelScaleFor(camera.whiteLevel),
+                        blackLevel = blackLevelOf(camera.blackLevelPattern),
+                        darkSubtracted = darkSubtracted,
+                        releaseMean = { stack.releaseMean() },
                     )
                 } catch (error: OutOfMemoryError) {
                     System.gc()
@@ -979,6 +997,10 @@ class CameraEngine(
                                 facingBack = camera.lensFacing != "FRONT",
                             ),
                             levelScale = levelScaleFor(camera.whiteLevel),
+                            blackLevel = blackLevelOf(camera.blackLevelPattern),
+                            darkSubtracted = darkSubtracted,
+                            fullResolution = false,
+                            releaseMean = { stack.releaseMean() },
                         )
                     } catch (retry: Throwable) {
                         notes += "Stack preview was not written: ${retry.message}"

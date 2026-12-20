@@ -193,7 +193,8 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
         val iso = plan.iso ?: return null
         val raw = camera?.selectedRaw ?: return null
         val found = camera.let { resolveDark(darks, plan.cameraId, it.cropFactor, it.cropBaseKey, raw.width, raw.height, exposure, iso) }
-        return if (found == null) exposure to iso else null
+        val usable = found != null && coordinator.darkLooksCovered(found, camera, raw.width, raw.height)
+        return if (!usable) exposure to iso else null
     }
     fun beginRun() {
         if (settings.shutterDelaySeconds > 0) countdown = settings.shutterDelaySeconds else pendingStart = true
@@ -866,9 +867,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             title = { Text("Create a dark first?") },
             text = {
                 Text(
-                    "Astro stacking is on and no master dark matches this lens, ${formatShutter(exposureNs)}, ISO $iso. " +
-                        "Cover the lens, then capture a dark. Shutter and ISO are locked to these values so the dark matches your next capture. " +
-                        "Later frames subtract that dark before they are aligned and averaged.",
+                    "Astro stacking is on and no usable master dark matches this lens, ${formatShutter(exposureNs)}, ISO $iso. " +
+                        "Cover the lens fully, then capture a dark. A dark that still saw light is skipped, because subtracting it drives the sky negative. " +
+                        "Shutter and ISO are locked to these values so the dark matches your next capture.",
                 )
             },
             confirmButton = {
