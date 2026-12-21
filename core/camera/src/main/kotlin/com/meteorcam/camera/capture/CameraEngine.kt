@@ -917,6 +917,7 @@ class CameraEngine(
             if (worker.timelapseDropped > 0) {
                 notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
             }
+            notes += "The first kept frame primed the video colour and was left out of the clip."
             return notes
         }
         val notes = mutableListOf(
@@ -932,6 +933,9 @@ class CameraEngine(
         }
         if (worker.timelapseDropped > 0) {
             notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
+        }
+        if (plan.timelapseEnabled) {
+            notes += "The first kept frame primed the video colour and was left out of the clip."
         }
         notes += "Star lock broke ${stack.motionEvents} times. Those frames stayed in the timelapse."
         if (stack.integrated == 0) {

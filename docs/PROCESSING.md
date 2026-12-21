@@ -136,7 +136,7 @@ flowchart LR
     enc --> mp4[H.264 file]
 ```
 
-Two video threads, each with a short queue. Grading and encoding overlap. If the grade queue is busy, the stack still takes the frame, then the video is offered that same frame again before the RAW copy is released. A frame is missing from the video only when both tries find no room. The stack and the camera continue. The report counts those misses.
+Two video threads, each with a short queue. Grading and encoding overlap. The video reference is taken before the frame is offered, so the grader cannot recycle the RAW copy while the stack is still reading it. If the grade queue is busy, the stack still takes the frame, then the video is offered that same frame again before the RAW copy is released. A frame is missing from the video only when both tries find no room. The stack and the camera continue. The report counts those misses. The first kept frame primes the colour estimate and is left out of the clip. Video chroma is the average of each 2×2 block, matching YUV 4:2:0.
 
 ### Capture pace and playback
 

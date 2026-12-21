@@ -101,22 +101,18 @@ internal class GpuCrispGrade(
 
     private fun ensure(): Boolean {
         if (ready) {
-            EGL14.eglMakeCurrent(display, surface, surface, context)
-            return true
+            return EGL14.eglMakeCurrent(display, surface, surface, context)
         }
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         if (display == EGL14.EGL_NO_DISPLAY) return fail("egl display")
         val version = IntArray(2)
         if (!EGL14.eglInitialize(display, version, 0, version, 1)) return fail("egl init")
-        val attribs = intArrayOf(
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_NONE,
-        )
         val configs = arrayOfNulls<EGLConfig>(1)
         val num = IntArray(1)
-        if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) || num[0] < 1) {
+        // GLES 3.1 compute needs an ES3 context. Ask for an ES3 config first, then fall back.
+        if (!chooseConfig(display, EGL_OPENGL_ES3_BIT_KHR, configs, num) &&
+            !chooseConfig(display, EGL14.EGL_OPENGL_ES2_BIT, configs, num)
+        ) {
             return fail("egl config")
         }
         val config = configs[0] ?: return fail("egl config missing")
@@ -156,6 +152,21 @@ internal class GpuCrispGrade(
         ready = true
         android.util.Log.i("MeteorCam", "GPU crisp grade ready ${GLES31.glGetString(GLES31.GL_RENDERER)}")
         return true
+    }
+
+    private fun chooseConfig(
+        display: EGLDisplay,
+        renderable: Int,
+        configs: Array<EGLConfig?>,
+        num: IntArray,
+    ): Boolean {
+        val attribs = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, renderable,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_NONE,
+        )
+        return EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) && num[0] >= 1 && configs[0] != null
     }
 
     private fun fail(where: String): Boolean {
@@ -319,6 +330,7 @@ internal class GpuCrispGrade(
         const val BUF_FLAT = 10
         const val BUF_TONE_POS = 11
         const val BUF_TONE_NEG = 12
+        const val EGL_OPENGL_ES3_BIT_KHR = 0x40
 
         const val FLATTEN = """#version 310 es
 layout(local_size_x = 16, local_size_y = 16) in;

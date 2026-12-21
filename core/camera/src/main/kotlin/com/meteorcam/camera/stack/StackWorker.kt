@@ -106,11 +106,19 @@ internal class StackWorker(
         if (started.get() && joined.compareAndSet(false, true)) {
             thread.join(timeoutMs)
         }
+        if (thread.isAlive) {
+            workerErrors += 1
+            android.util.Log.e("MeteorCam", "The stack thread did not stop in time")
+            return stack ?: RunningStack(0, 0)
+        }
         while (true) {
             val extra = buffer.poll(0) ?: break
             accept(extra)
         }
-        timelapse?.finish(timeoutMs)
+        if (timelapse != null && !timelapse.finish(timeoutMs)) {
+            workerErrors += 1
+            return stack ?: RunningStack(0, 0)
+        }
         clearSamplePool()
         stack?.releaseWorkingBuffers()
         workspace?.release()
@@ -146,10 +154,17 @@ internal class StackWorker(
     private fun accept(frame: ShortArray) {
         // Hand the frame to the video first. If the grader is briefly busy, stack this frame and try the video again
         // before the RAW copy is released. A meteor frame stays in the video whenever that second try finds room.
-        var handedToVideo = timelapse?.offer(frame, if (stack != null) 40L else 5_000L) == true
-        if (handedToVideo) retainSamples(frame, 1)
+        // The video reference has to exist before the grader can see the frame. Otherwise the
+        // grader can finish and recycle the RAW copy while the stack is still reading it.
+        var handedToVideo = false
+        if (timelapse != null) {
+            retainSamples(frame, 1)
+            handedToVideo = timelapse.offer(frame, if (stack != null) 40L else 5_000L)
+            if (!handedToVideo) releaseSamples(frame)
+        }
         val target = stack
         if (target == null) {
+            if (!handedToVideo && timelapse != null) timelapse.noteDropped()
             releaseSamples(frame)
             return
         }
@@ -161,8 +176,12 @@ internal class StackWorker(
             android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
         } finally {
             if (!handedToVideo && timelapse != null) {
+                retainSamples(frame, 1)
                 handedToVideo = timelapse.offer(frame, 400L)
-                if (handedToVideo) retainSamples(frame, 1)
+                if (!handedToVideo) {
+                    releaseSamples(frame)
+                    timelapse.noteDropped()
+                }
             }
             releaseSamples(frame)
         }

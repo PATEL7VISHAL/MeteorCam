@@ -48,21 +48,29 @@ internal class TimelapsePipeline(
             Thread.currentThread().interrupt()
             false
         }
-        if (!accepted) dropped.incrementAndGet()
         return accepted
     }
 
+    fun noteDropped() {
+        dropped.incrementAndGet()
+    }
+
     /** Lets both stages drain what they already hold, then stops them. */
-    fun finish(timeoutMs: Long = 60_000) {
+    fun finish(timeoutMs: Long = 60_000): Boolean {
         closing.set(true)
         val deadline = System.currentTimeMillis() + timeoutMs
         gradeThread.join(timeoutMs)
         encodeThread.join((deadline - System.currentTimeMillis()).coerceAtLeast(1_000L))
+        if (gradeThread.isAlive || encodeThread.isAlive) {
+            android.util.Log.e("MeteorCam", "The timelapse threads did not stop in time")
+            return false
+        }
         while (true) ready.poll() ?: break
         // Drop the grade closure so its full-size buffers can be collected before the stack preview is built.
         makeFrame = null
         encodeFrame = null
         onConsumed = {}
+        return true
     }
 
     private fun gradeLoop() {

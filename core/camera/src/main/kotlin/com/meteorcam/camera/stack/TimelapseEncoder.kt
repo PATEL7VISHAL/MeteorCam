@@ -57,8 +57,13 @@ internal class TimelapseEncoder(
                 note("Timelapse encoder did not give an input image for ${outWidth}x$outHeight")
                 return
             }
-            writeYuv(frame, image, outWidth, outHeight)
             val timeUs = frames * 1_000_000L / frameRate
+            if (!writeYuv(frame, image, outWidth, outHeight)) {
+                failed = true
+                note("Timelapse encoder could not write YUV for ${outWidth}x$outHeight")
+                encoder.queueInputBuffer(index, 0, 0, timeUs, 0)
+                return
+            }
             val tight = outWidth * outHeight * 3 / 2
             val capacity = image.planes[0].buffer.capacity()
             val size = if (capacity in 1 until tight) capacity else tight
@@ -134,6 +139,8 @@ internal class TimelapseEncoder(
             format.setInteger(MediaFormat.KEY_BIT_RATE, width * height * 8)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_NTSC)
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             val encoder = MediaCodec.createEncoderByType(MIME)
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
@@ -236,9 +243,9 @@ internal class TimelapseEncoder(
         track = -1
     }
 
-    private fun writeYuv(frame: GradedFrame, image: android.media.Image, width: Int, height: Int) {
+    private fun writeYuv(frame: GradedFrame, image: android.media.Image, width: Int, height: Int): Boolean {
         val planes = image.planes
-        if (planes.size < 2 || width < 2 || height < 2) return
+        if (planes.size < 2 || width < 2 || height < 2) return false
         val turn = ((frame.rotationDegrees % 360) + 360) % 360
         val src = frame.pixels
         val srcWidth = frame.width
@@ -275,8 +282,11 @@ internal class TimelapseEncoder(
                     yBytes[yIndex] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
                 }
                 if (y % 2 == 0 && x % 2 == 0) {
-                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                    val p01 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y, width, height)
+                    val p10 = sampleUpright(src, srcWidth, srcHeight, turn, x, y + 1, width, height)
+                    val p11 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y + 1, width, height)
+                    val u = (chromaU(r, g, b) + chromaU(p01) + chromaU(p10) + chromaU(p11) + 2) / 4
+                    val v = (chromaV(r, g, b) + chromaV(p01) + chromaV(p10) + chromaV(p11) + 2) / 4
                     val chromaX = x / 2
                     if (interleaved) {
                         val index = chromaRow + chromaX * uPlane.pixelStride
@@ -295,7 +305,26 @@ internal class TimelapseEncoder(
         putAll(yPlane.buffer, yBytes)
         putAll(uPlane.buffer, uBytes)
         if (vBytes != null && vPlane != null) putAll(vPlane.buffer, vBytes)
+        return true
     }
+
+    private fun chromaU(pixel: Int): Int {
+        val r = pixel shr 16 and 0xFF
+        val g = pixel shr 8 and 0xFF
+        val b = pixel and 0xFF
+        return chromaU(r, g, b)
+    }
+
+    private fun chromaV(pixel: Int): Int {
+        val r = pixel shr 16 and 0xFF
+        val g = pixel shr 8 and 0xFF
+        val b = pixel and 0xFF
+        return chromaV(r, g, b)
+    }
+
+    private fun chromaU(r: Int, g: Int, b: Int): Int = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+
+    private fun chromaV(r: Int, g: Int, b: Int): Int = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
 
     private fun sampleUpright(
         src: IntArray,
