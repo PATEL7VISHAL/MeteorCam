@@ -4,7 +4,38 @@ MeteorCam is an Android app for capturing night-sky photos and timelapses using 
 
 It captures RAW frames, applies matching master-dark calibration, aligns stars, and produces a stacked JPEG image and an H.264 timelapse. Both outputs are copied to `DCIM/MeteorCam` so they appear in the phone's gallery. Each session also includes a report with capture settings and processing details.
 
-**Requirements:** Android 12 (API 31) or later. Currently tested on a Google Pixel 6a.
+**Requirements:** Android 10 or newer. Currently tested on a Google Pixel 6a and a Realme RMX2193 running Android 11.
+
+## Phone requirements
+
+MeteorCam needs:
+
+- Android 10 or newer
+- A rear camera that can save RAW photos
+- Manual shutter speed and ISO
+- Enough memory for the app to build the stacked image
+
+Settings has a **Compatibility** screen. Green means ready, yellow means it can run with a limit, and red means Astro stays off.
+
+### For a better image
+
+These are not hard blocks, but they help:
+
+- About **5 GB** of free storage
+- **4 GB** of RAM. **6 GB or more** is more comfortable
+- A stable tripod, so stars stay sharp
+- A matching master dark for the same lens, ISO, and shutter speed
+- Enough light for the shutter you choose. Some phones cannot keep the shutter open as long as others
+
+A phone with less RAM or storage can still open the app. Long stacks and saved sessions are simply tighter.
+
+### Shutter and ISO caution
+
+A short shutter takes more pictures in the same time. The phone then has more work to do, uses more memory, and can get hot.
+
+A very long shutter keeps the camera sensor working for a long time on each picture. That can be hard on the sensor. A very high ISO can make the picture noisier.
+
+Try a balance. Do not always use the shortest shutter or the highest ISO. Pick a shutter and ISO that still show the sky, and that this phone can hold.
 
 ## Features
 
@@ -74,11 +105,11 @@ Open the camera screen and choose:
 - **ISO:** Adjust sensor sensitivity.
 - **Focus:** Set focus manually, usually near infinity for stars.
 
-For meteor watching, shorter exposures (around 0.5–2 seconds) allow more individual frames to be captured during a session. This gives you more opportunities to catch brief events.
+For meteor watching, shorter exposures (around 0.5–2 seconds) allow more individual frames to be captured during a session. This gives you more opportunities to catch brief events. Short exposures also make the phone work harder.
 
 For faint stars and deeper sky detail, longer exposures collect more light per frame. However, they also mean fewer frames during a fixed session and can increase sky brightness or star movement.
 
-There is no single best exposure for every situation. Choose settings according to what you want to capture.
+There is no single best exposure for every situation. Choose a balanced shutter and ISO for the sky, the phone, and what you want to capture.
 
 The viewfinder meters automatically. Captured frames use the exposure and ISO selected when the session starts.
 
