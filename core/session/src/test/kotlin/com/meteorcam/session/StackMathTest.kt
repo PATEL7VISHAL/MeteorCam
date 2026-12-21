@@ -173,7 +173,28 @@ class StackMathTest {
         assertEquals(12, again.shiftX)
         assertEquals(4, again.shiftY)
         assertEquals(6, stack.integrated)
+        assertEquals(1, stack.motionEvents)
+        assertEquals(4, stack.heldFrames)
         assertTrue(stack.mean[8 * 64 + 8] > 100f)
+    }
+
+    @Test
+    fun aCoveredDarkScoresHigherThanALeakedOrRimLitDark() {
+        val covered = FloatArray(64 * 64) { 66f }
+        val leaked = FloatArray(64 * 64) { 140f }
+        val rim = FloatArray(64 * 64) { index ->
+            val x = index % 64
+            val y = index / 64
+            if (x < 6 || y < 6 || x >= 58 || y >= 58) 110f else 66f
+        }
+        val good = com.meteorcam.session.stack.measureDarkQuality(covered, 64f, 64, 64)
+        val bad = com.meteorcam.session.stack.measureDarkQuality(leaked, 64f, 64, 64)
+        val edge = com.meteorcam.session.stack.measureDarkQuality(rim, 64f, 64, 64)
+        assertTrue(good.score >= 85)
+        assertTrue(bad.score < 40)
+        assertTrue(edge.score < good.score)
+        assertTrue(com.meteorcam.session.stack.darkLooksCovered(covered, 64f))
+        assertFalse(com.meteorcam.session.stack.darkLooksCovered(leaked, 64f))
     }
 
     @Test

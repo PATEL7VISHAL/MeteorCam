@@ -50,6 +50,38 @@ fun rawSample(sample: Short): Int = sample.toInt() and 0xFFFF
  */
 fun darkLooksCovered(dark: FloatArray, blackLevel: Float): Boolean {
     if (dark.size < 16) return false
+    return measureDarkQuality(dark, blackLevel).median <= blackLevel.coerceAtLeast(0f) + 16f
+}
+
+/**
+ * How close a master dark is to a covered sensor. 100 is a dark floor near the
+ * black level with no brighter edge. Light that entered the lens, a lifted
+ * floor, or a bright rim pulls the score down. The sample is every 7th pixel,
+ * so this stays cheap after the dark is already averaged.
+ */
+data class DarkQuality(
+    val score: Int,
+    val median: Float,
+    val high: Float,
+    val edgeLift: Float,
+) {
+    val label: String
+        get() = when {
+            score >= 85 -> "Very good"
+            score >= 70 -> "Good"
+            score >= 50 -> "Fair"
+            score >= 30 -> "Weak"
+            else -> "Bad"
+        }
+}
+
+fun measureDarkQuality(
+    dark: FloatArray,
+    blackLevel: Float,
+    width: Int = 0,
+    height: Int = 0,
+): DarkQuality {
+    if (dark.size < 16) return DarkQuality(0, 0f, 0f, 0f)
     val sample = FloatArray(dark.size / 7 + 1)
     var n = 0
     var i = 0
@@ -59,8 +91,37 @@ fun darkLooksCovered(dark: FloatArray, blackLevel: Float): Boolean {
     }
     java.util.Arrays.sort(sample, 0, n)
     val median = sample[n / 2]
+    val high = sample[((n - 1) * 9) / 10]
     val black = blackLevel.coerceAtLeast(0f)
-    return median <= black + 16f
+    val edgeLift = darkEdgeLift(dark, width, height, median)
+    val floor = ((median - black) / 48f).coerceIn(0f, 1f)
+    val leak = ((high - black) / 80f).coerceIn(0f, 1f)
+    val rim = (edgeLift / 36f).coerceIn(0f, 1f)
+    val badness = floor * 0.55f + leak * 0.30f + rim * 0.15f
+    val score = ((1f - badness) * 100f).toInt().coerceIn(0, 100)
+    return DarkQuality(score, median, high, edgeLift)
+}
+
+private fun darkEdgeLift(dark: FloatArray, width: Int, height: Int, median: Float): Float {
+    if (width < 16 || height < 16 || dark.size < width * height) return 0f
+    val bandX = (width / 12).coerceAtLeast(2)
+    val bandY = (height / 12).coerceAtLeast(2)
+    var sum = 0.0
+    var n = 0
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x < width) {
+            if (x < bandX || y < bandY || x >= width - bandX || y >= height - bandY) {
+                sum += dark[y * width + x]
+                n += 1
+            }
+            x += 5
+        }
+        y += 5
+    }
+    if (n == 0) return 0f
+    return ((sum / n).toFloat() - median).coerceAtLeast(0f)
 }
 
 data class Star(val x: Float, val y: Float, val score: Int)
@@ -109,6 +170,12 @@ class RunningStack(
     private var anchored = false
     /** Unmatched frames kept since the last good lock. The reference stays on that lock. */
     private var keptUnaligned = 0
+    /** Times the star lock broke. One meteor, plane, or bump is one event, even across several frames. */
+    var motionEvents: Int = 0
+        private set
+    /** Frames kept or skipped after the star lock broke. */
+    var heldFrames: Int = 0
+        private set
     private var hotFor: FloatArray? = null
     private var hot: HotMask? = null
     private var starBins: IntArray? = null
@@ -207,6 +274,8 @@ class RunningStack(
         val step = translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 160)
             ?: translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 400)
         if (step == null) {
+            if (keptUnaligned == 0) motionEvents += 1
+            heldFrames += 1
             if (keptUnaligned >= maxUnalignedFrames) {
                 return AddResult(
                     integrated = false,
@@ -901,6 +970,33 @@ class RawFrameBuffer(capacity: Int) {
     private val queue = java.util.concurrent.ArrayBlockingQueue<ShortArray>(this.capacity)
 
     fun offer(samples: ShortArray): Boolean = queue.offer(samples)
+
+    /** Waits briefly for a free slot so a short backlog does not drop a useful frame. */
+    fun offer(samples: ShortArray, waitMs: Long): Boolean {
+        if (waitMs <= 0L) return offer(samples)
+        return try {
+            queue.offer(samples, waitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    fun waitForRoom(waitMs: Long): Boolean {
+        if (queue.remainingCapacity() > 0) return true
+        if (waitMs <= 0L) return false
+        val deadline = System.nanoTime() + waitMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            if (queue.remainingCapacity() > 0) return true
+            try {
+                Thread.sleep(8)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return queue.remainingCapacity() > 0
+            }
+        }
+        return queue.remainingCapacity() > 0
+    }
 
     fun poll(waitMs: Long): ShortArray? = queue.poll(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
 

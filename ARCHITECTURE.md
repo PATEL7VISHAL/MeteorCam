@@ -1,6 +1,6 @@
 # MeteorCam architecture
 
-This is the first build. It inspects the phone's real Camera2 capabilities, captures RAW frames to DNG, and records a measured repeated-capture report. Stacking, dark frames, timelapse, and meteor detection are not implemented.
+This note describes the modules and the capture path. Stacking, dark frames, and the hybrid CPU stack / GPU timelapse are implemented. `docs/PROCESSING.md` is the process map. Where this file disagrees with that map, follow the process map. A separate meteor detector is not in this build. After a session, Photos shows how many times the star lock broke, using the alignment already done for the stack.
 
 ## Modules
 
@@ -12,7 +12,7 @@ This is the first build. It inspects the phone's real Camera2 capabilities, capt
 
 `:app` depends on `:core:camera` and `:core:session`. `:core:camera` depends on `:core:session`. The session module is a plain Kotlin library so storage, budget, interval, and report behavior can be unit tested without a device.
 
-There is no processing module yet. Adding an empty one would only pretend that stacking exists.
+Stacking math lives in `:core:session`. Camera capture, the GPU crisp grade, and the video encoder live in `:core:camera`.
 
 ## What runs where
 
@@ -27,9 +27,9 @@ There is no processing module yet. Adding an empty one would only pretend that s
 ```
 MeteorCam/Sessions/Session_YYYY_MM_DD_NNN/
   session.json
-  master_stack/          empty in this build
-  timelapse/             empty in this build
-  meteors/candidates/    empty in this build
+  master_stack/          stack.f32, stack.json, preview.jpg
+  timelapse/             the session video, when a timelapse was requested
+  meteors/candidates/    reserved. No detector writes here yet
   raw/original_0001.dng
   metadata/frames.json
   metadata/benchmark.json
@@ -45,11 +45,11 @@ Device-level reports are `MeteorCam/reports/capability.json` and `capability.txt
 - Manual exposure sets AE off and sends both exposure and ISO. Automatic leaves both to AE. Hybrid sends exposure-time priority only when `CONTROL_AE_PRIORITY_MODE` advertises it (API 36). It is not simulated by guessing an ISO.
 - AWB off is listed in the capability report when the camera has it, and it is not offered. This build does not apply a calibrated color matrix.
 - The viewfinder uses auto exposure and reports the exposure and ISO the camera actually applied. Set from view, and Automatic at the start of a capture, copy that meter into the manual capture controls. During a run the viewfinder is a target of the still request, so it updates once per frame.
-- The next still is not submitted until the current DNG write finishes. The measured interval includes that wait. It is not reported as the requested interval.
-- A frame counts as dropped only when capture fails, times out, loses a buffer, or the DNG write fails.
+- With Keep every RAW on, the next still waits for the DNG write. With Keep every RAW off, the RAW samples are copied and queued, and the camera keeps exposing.
+- A frame counts as dropped when capture fails, times out, loses a buffer, or the DNG write fails. A full processing queue leaves that frame out of the stack and the video. That is counted separately from a camera drop.
 - High-resolution and maximum-resolution RAW sizes are reported and are not selected. This build uses the largest standard RAW size.
 - Sensor temperature is read only from a capture-result key whose name contains "temperature" and not "color". PowerManager thermal status is labeled as device thermal, not sensor temperature.
-- Before a run starts, disk use is estimated for the process that will actually run. With Keep every RAW off, that is one float stack (width × height × 4) plus the disk reserve. The storage budget does not block that run. With Keep every RAW on, the estimate is every DNG plus the stack, and a timed run is refused when the DNG space exceeds the budget or free disk. Capture does not wait on the stacker: a configurable queue (default 3, range 1–8) holds frames, and a full queue drops that frame from the stack. A matching master dark is subtracted in sensor coordinates before alignment. Nothing is deleted to make room.
+- Before a run starts, disk use is estimated for the process that will actually run. With Keep every RAW off, that is one float stack (width × height × 4) plus the disk reserve. The storage budget does not block that run. With Keep every RAW on, the estimate is every DNG plus the stack, and a timed run is refused when the DNG space exceeds the budget or free disk. Capture does not wait on the stacker: a configurable queue (default 3, range 1–8) holds frames. If the queue is full, capture waits briefly for a free slot, then leaves that frame out of the stack and the video. A matching master dark is subtracted in sensor coordinates before alignment. A dark whose sampled median sits well above the black level is not subtracted. Nothing is deleted to make room.
 
 ## Tests
 
@@ -71,7 +71,7 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 
 ## Post-processing threads
 
-`StackWorker` takes frames from `RawFrameBuffer` in order. Each frame goes to the stack (row-parallel accumulate) and, if a timelapse is on, to `TimelapsePipeline`: a grade thread and an encode thread joined by bounded FIFO queues, so order is kept and the stages overlap. Producers only wait with timeouts; if the timelapse falls behind, that frame is dropped from the video (counted in session notes) and the stack and capture continue. `finish` drains both stages before the encoder is finalized.
+`StackWorker` takes frames from `RawFrameBuffer` in order. Each frame goes to the stack (row-parallel accumulate) and, if a timelapse is on, to `TimelapsePipeline`: a grade thread and an encode thread joined by bounded FIFO queues, so order is kept and the stages overlap. If the video queue is busy, the stack still takes the frame and the video is offered that frame again before the RAW copy is released. A frame is left out of the video only when both tries find no room. `finish` drains both stages before the encoder is finalized. The first captured frame primes the grade and is also written to the video.
 
 ## Grading and adaptive UI
 

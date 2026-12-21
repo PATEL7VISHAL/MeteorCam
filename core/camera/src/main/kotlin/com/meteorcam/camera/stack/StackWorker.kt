@@ -92,8 +92,10 @@ internal class StackWorker(
         }
     }
 
-    fun offer(samples: ShortArray): Boolean {
-        if (closed.get() || !buffer.offer(samples)) return false
+    fun waitForRoom(waitMs: Long): Boolean = buffer.waitForRoom(waitMs)
+
+    fun offer(samples: ShortArray, waitMs: Long = 0L): Boolean {
+        if (closed.get() || !buffer.offer(samples, waitMs)) return false
         retainSamples(samples, 1)
         return true
     }
@@ -141,9 +143,9 @@ internal class StackWorker(
     }
 
     private fun accept(frame: ShortArray) {
-        // The frame is only read by both consumers. With a stack, a slow timelapse drops its frame instead of stalling the stack.
-        // A short wait lets a briefly busy grader catch up. A longer wait stalls the stack, and at 0.5 s the queue then fills.
-        val handedToVideo = timelapse?.offer(frame, if (stack != null) 40L else 5_000L) == true
+        // Hand the frame to the video first. If the grader is briefly busy, stack this frame and try the video again
+        // before the RAW copy is released. A meteor frame stays in the video whenever that second try finds room.
+        var handedToVideo = timelapse?.offer(frame, if (stack != null) 40L else 5_000L) == true
         if (handedToVideo) retainSamples(frame, 1)
         val target = stack
         if (target == null) {
@@ -157,6 +159,10 @@ internal class StackWorker(
             workerErrors += 1
             android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
         } finally {
+            if (!handedToVideo && timelapse != null) {
+                handedToVideo = timelapse.offer(frame, 400L)
+                if (handedToVideo) retainSamples(frame, 1)
+            }
             releaseSamples(frame)
         }
     }

@@ -33,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meteorcam.app.ui.camera.ActiveRuler
@@ -232,14 +234,27 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
         }
         capture.message?.let { Text(it) }
         Text("Masters", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "The dot is dark quality after capture: red is a bad dark, then orange, yellow, and green for a very good covered dark. Older masters stay gray.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         if (darks.isEmpty()) {
             Text("No master darks yet.")
         }
         darks.forEach { dark ->
-            Text(dark.id, style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DarkQualityDot(dark.qualityScore)
+                Text(dark.id, style = MaterialTheme.typography.titleSmall)
+            }
             Text(
                 "Lens ${dark.lensLabel.ifEmpty { "1" }}x (camera ${dark.cameraId}) · ${dark.width}×${dark.height} · ISO ${dark.iso} · " +
                     "${formatNs(dark.exposureNs)} · ${dark.frameCount} frames",
+            )
+            Text(
+                dark.qualityScore?.let { score ->
+                    "Quality $score/100 · ${dark.qualityNote.ifEmpty { darkQualityLabel(score) }}"
+                } ?: "Quality not rated",
+                style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 Instant.ofEpochMilli(dark.createdAtEpochMs).toString(),
@@ -308,5 +323,37 @@ private fun DarkLensRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DarkQualityDot(score: Int?) {
+    Box(
+        Modifier
+            .size(12.dp)
+            .clip(CircleShape)
+            .background(darkQualityColor(score)),
+    )
+}
+
+private fun darkQualityLabel(score: Int): String = when {
+    score >= 85 -> "Very good"
+    score >= 70 -> "Good"
+    score >= 50 -> "Fair"
+    score >= 30 -> "Weak"
+    else -> "Bad"
+}
+
+private fun darkQualityColor(score: Int?): Color {
+    if (score == null) return Color(0xFF8A8F98)
+    val t = (score.coerceIn(0, 100) / 100f)
+    val red = Color(0xFFE53935)
+    val orange = Color(0xFFFB8C00)
+    val yellow = Color(0xFFFDD835)
+    val green = Color(0xFF43A047)
+    return when {
+        t < 0.33f -> lerp(red, orange, t / 0.33f)
+        t < 0.66f -> lerp(orange, yellow, (t - 0.33f) / 0.33f)
+        else -> lerp(yellow, green, (t - 0.66f) / 0.34f)
     }
 }

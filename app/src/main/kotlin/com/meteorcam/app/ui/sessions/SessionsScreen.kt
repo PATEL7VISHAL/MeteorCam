@@ -172,7 +172,8 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
                             }
                             val counts = stack?.let {
                                 val missed = if (it.bufferOverflows > 0) " · ${it.bufferOverflows} dropped" else ""
-                                "${session.manifest.capturedFrames} shot · ${it.integratedFrames} stacked · ${it.alignmentSkips} skipped$missed"
+                                val moving = it.motionEvents?.let { count -> " · $count moving" } ?: ""
+                                "${session.manifest.capturedFrames} shot · ${it.integratedFrames} stacked · ${it.alignmentSkips} left out$missed$moving"
                             } ?: "${session.manifest.capturedFrames} frames"
                             Text(
                                 "$counts · ${session.manifest.status}",
@@ -235,6 +236,23 @@ fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () 
     ) {
         TextButton(onClick = onBack) { Text("Photos") }
         Text(id, style = MaterialTheme.typography.headlineSmall)
+        val stack by produceState<com.meteorcam.session.model.StackRecord?>(null, id) {
+            value = withContext(Dispatchers.IO) { coordinator.sessionStackRecord(id) }
+        }
+        stack?.let { record ->
+            val moving = record.motionEvents?.let { count ->
+                val held = record.heldFrames ?: 0
+                "$count moving · $held frames after the star lock broke"
+            }
+            Text(
+                listOfNotNull(
+                    "${record.integratedFrames} stacked",
+                    "${record.alignmentSkips} left out of the stack",
+                    moving,
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         SessionPreview(
             path = coordinator.sessionPreviewPath(id),
             sample = 2,

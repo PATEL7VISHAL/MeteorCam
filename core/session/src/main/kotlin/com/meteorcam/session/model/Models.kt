@@ -211,6 +211,10 @@ data class StackRecord(
     val bufferOverflows: Int,
     /** 5 means preview.jpg is a full-resolution color image with the sky held dark. */
     val previewRevision: Int = 0,
+    /** Times the star lock broke. Null on sessions saved before this count existed. */
+    val motionEvents: Int? = null,
+    /** Frames after a lock break, including ones later left out of the mean. */
+    val heldFrames: Int? = null,
 )
 
 @Serializable
@@ -225,6 +229,9 @@ data class DarkRecord(
     val createdAtEpochMs: Long,
     /** Button text of the lens this dark was made with, for the library list. */
     val lensLabel: String = "",
+    /** 0–100 dark quality. Null on masters saved before this rating existed. */
+    val qualityScore: Int? = null,
+    val qualityNote: String = "",
 )
 
 @Serializable

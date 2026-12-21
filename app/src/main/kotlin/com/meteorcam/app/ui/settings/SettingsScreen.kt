@@ -106,7 +106,7 @@ fun SettingsScreen(coordinator: CaptureCoordinator, onOpenProcessing: () -> Unit
         Text("App files", style = MaterialTheme.typography.titleMedium)
         Text(coordinator.rootPath, style = MaterialTheme.typography.bodySmall)
         Text(
-            "The stack stays in memory until the session ends. A process kill loses it unless Keep every RAW was on. Timelapse and meteor detection are not in this build.",
+            "The stack stays in memory until the session ends. A process kill loses it unless Keep every RAW was on. The finished session keeps the stacked JPEG, the timelapse, and a count of times the star lock broke.",
             style = MaterialTheme.typography.bodySmall,
         )
         Button(onClick = onOpenProcessing) { Text("Processing notes") }

@@ -32,7 +32,7 @@ flowchart TD
     ask --> run
     run --> copy[Copy the RAW samples out of the camera buffer]
     copy --> queue{Processing queue has room?}
-    queue -->|No| drop[That frame is left out of the stack and the video. Capture continues.]
+    queue -->|No, after a brief wait| drop[That frame is left out of the stack and the video. Capture continues.]
     queue -->|Yes| both[Same samples go to the video path and the stack]
     both --> video[Bin, GPU crisp grade, then encode one video frame]
     both --> stack[CPU: subtract dark, align stars, add to the mean]
@@ -41,7 +41,7 @@ flowchart TD
     files --> gallery[Copy JPEG and video to DCIM/MeteorCam]
 ```
 
-A run does not wait for the stack to finish before asking the camera for the next frame. The camera keeps exposing. A small queue (default 3 frames) holds copies for processing. If that queue is full, the new frame is not processed and capture continues. That is a performance drop, counted separately from a camera failure. On a full-size RAW the queue is shortened when the requested length would not fit in the heap beside the stack, the dark, and the video buffers. A shorter queue can drop a late frame. That is preferred to running out of memory and losing the rest of the stack and the video.
+A run does not wait for the stack to finish before asking the camera for the next frame. The camera keeps exposing. A small queue (default 3 frames) holds copies for processing. If that queue is full, capture waits briefly for a free slot. If it is still full, the new frame is not processed and capture continues. That is a performance drop, counted separately from a camera failure. On a full-size RAW the queue is shortened when the requested length would not fit in the heap beside the stack, the dark, and the video buffers. A shorter queue can drop a late frame. That is preferred to running out of memory and losing the rest of the stack and the video.
 
 With **Keep every RAW** off, which is the normal mode, the RAW file is never written. The samples live in memory until the stack and the video have taken them, then they are released. The session folder’s `raw/` directory stays empty. Turn Keep every RAW on only when you want the DNG files afterwards. That mode can also refuse a long run when the disk budget cannot hold every DNG.
 
@@ -82,6 +82,8 @@ The dark is not scaled to a different exposure. A scaled dark would also scale t
 
 A covered dark sits near the sensor black level. If the master is brighter than that, the lens still saw light. Subtracting it drives the sky negative and leaves only the brightest stars. That dark is kept in the library, but a later session does not subtract it, and the report says to capture the dark again with the lens covered.
 
+When a dark is saved, the master is scored from 0 to 100. The score uses the sampled median, a high percentile, and whether the rim is brighter than the middle, so a light leak or light entering from the edge lowers it. The Dark tab shows that score as a dot: red for a bad dark, then orange, yellow, and green for a very good covered dark. Masters saved before this rating stay gray.
+
 Dark frames themselves are averaged with alignment off. There are no stars to match.
 
 ### Star lock
@@ -112,7 +114,7 @@ Those frames are still added to the mean for about 15 seconds, placed where the 
 
 The star lock is not moved by those frames. The next clean frame can match the pre-meteor stars and the lock continues. The streak is in the mean. The stars are not dragged toward the streak.
 
-If the unmatched run lasts longer than that 15 seconds (cloud, a covered lens, dawn), further frames are left out of the mean until a frame matches again. Leaving them in would smear the stars by the whole gap. Those frames are still sent to the timelapse. The session report counts only the ones actually left out of the stack.
+If the unmatched run lasts longer than that 15 seconds (cloud, a covered lens, dawn), further frames are left out of the mean until a frame matches again. Leaving them in would smear the stars by the whole gap. Those frames are still sent to the timelapse. The session report counts only the ones actually left out of the stack. After the session, Photos shows how many times the star lock broke. That count comes from the alignment already done for the stack. It is not a second meteor detector.
 
 This does not lower the quality of frames that match. They are aligned the same way as before. The 15 second hold is the only place a frame enters the mean without a fresh star match, and it follows the last measured star motion so the held frames do not smear the stars.
 
@@ -134,7 +136,7 @@ flowchart LR
     enc --> mp4[H.264 file]
 ```
 
-Two video threads, each with a short queue. Grading and encoding overlap. If the grade queue cannot take a frame within 40 ms while stacking is on, that frame is missing from the video only. The stack and the camera continue. The report counts those misses.
+Two video threads, each with a short queue. Grading and encoding overlap. If the grade queue is busy, the stack still takes the frame, then the video is offered that same frame again before the RAW copy is released. A frame is missing from the video only when both tries find no room. The stack and the camera continue. The report counts those misses.
 
 ### Capture pace and playback
 
@@ -157,7 +159,8 @@ Before encoding, each RAW frame is turned into an upright colour image:
 The stack and the video share one copy of each RAW frame and one master dark. Each path subtracts that dark while it reads the pixels. A separate subtracted copy is not built: it would add another full-size float frame for every queued exposure, and both paths still have to read every pixel. When stacking is on, the same dark is removed from the video. A timelapse with stacking off still uses a matching dark when one exists.
 
 The video grader reuses one set of working buffers for the whole run, including the GPU context and a three-slot pixel ring. Allocating those planes again for every 0.5 s frame filled the heap, and then both the stack and the video lost frames. The GPU path writes flattened colour back into those same RGB planes, so it does not keep a second copy. Finished RAW copies are reused the same way, and only one spare copy is kept. The stack count is one unsigned short per pixel. The hot-pixel mask is packed to one bit per pixel and measured from the dark without a second full-size scratch frame. The queue length is shortened when the stack, the dark, the spare RAW, and the video buffers would not leave room. After the last frame, the GPU context, the video encoder, the video buffers, the master dark, and the stack’s working counts are released before the preview is graded. The preview workspace does not keep a pixel ring.
-5. The first frame is graded and then discarded. It only primes those estimates. It is not in the file.
+
+The first frame primes those estimates and is also written to the video. A meteor can land on that first exposure.
 
 The phone benchmark times this same timelapse path: reused buffers, crisp grade, and the GPU when it is available. An older stored benchmark that still timed the CPU still grade will keep warning until the benchmark is run again.
 
@@ -227,7 +230,7 @@ The values live as the defaults of `UserSettings` in `core/session/src/main/kotl
 | First-launch controls | `UserSettings` in `Models.kt` |
 | Tests that do not need a phone | `core/session/src/test` |
 
-`meteors/candidates/` in a session folder is reserved. Nothing writes meteor detections there yet. A meteor is kept by being inside the frames, not by a separate detector.
+`meteors/candidates/` in a session folder is reserved. Nothing writes meteor detections there yet. A meteor is kept by being inside the frames, not by a separate detector. The moving count on Photos is the number of star-lock breaks already measured while stacking.
 
 ## Libraries
 

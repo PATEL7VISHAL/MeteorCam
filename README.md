@@ -10,11 +10,11 @@ It captures RAW frames, applies matching master-dark calibration, aligns stars, 
 
 - Manual camera controls for lens, shutter speed, ISO, and focus.
 - RAW frame capture.
-- Master dark-frame calibration.
+- Master dark-frame calibration, with a quality score after each new dark.
 - Star alignment and image stacking on the CPU.
 - H.264 timelapse generation. The video uses a lighter crisp grade, on the GPU when the phone supports it.
 - Optional RAW frame retention.
-- Session reports with capture and processing information.
+- Session reports with capture and processing information, including how many times the star lock broke.
 
 ## Build
 

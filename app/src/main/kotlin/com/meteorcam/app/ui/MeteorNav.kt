@@ -93,7 +93,7 @@ fun MeteorNav(coordinator: CaptureCoordinator) {
                 LaterPhaseScreen(
                     title = "Processing",
                     body = "Light frames are calibrated and added to a running mean while capture runs. " +
-                        "Timelapse encoding and meteor detection are not in this build.",
+                        "The stack runs on the CPU. The timelapse crisp grade runs on the GPU when the phone can open it. After the session, Photos shows how many times the star lock broke.",
                 )
             }
             composable("settings") {

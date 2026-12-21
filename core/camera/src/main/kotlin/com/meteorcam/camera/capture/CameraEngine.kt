@@ -64,6 +64,7 @@ import com.meteorcam.session.stack.safeBufferFrames
 import com.meteorcam.session.stack.applyFieldRotation
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.darkLooksCovered
+import com.meteorcam.session.stack.measureDarkQuality
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.stack.cropFloats
 import com.meteorcam.session.stack.cropRectFor
@@ -369,7 +370,6 @@ class CameraEngine(
             )
             val videoEncoder = encoder
             val gradeSmoothing = com.meteorcam.session.stack.AstroSmoothing()
-            var gradePrimed = false
             // Short exposures are noisy, so a few consecutive frames are averaged for each video frame.
             val exposureSeconds = (plan.exposureTimeNs ?: 0L) / 1e9
             val gradeTemporal = com.meteorcam.session.stack.TemporalMean(
@@ -389,10 +389,9 @@ class CameraEngine(
                 null
             } else {
                 { samples ->
-                    // The first frame primes the noise and colour estimates, so it is graded but not put in the video.
-                    val warmUp = !gradePrimed
-                    gradePrimed = true
-                    val frame = binnedFramePixels(
+                    // The first frame still primes the noise and colour estimates, and it also stays in the video.
+                    // A meteor can land on that first exposure.
+                    binnedFramePixels(
                         samples,
                         outWidth,
                         outHeight,
@@ -406,11 +405,6 @@ class CameraEngine(
                         crisp = true,
                         workspace = gradeWorkspace,
                     )
-                    if (warmUp && frame != null && plan.frameCount?.let { it > 2 } != false) {
-                        null
-                    } else {
-                        frame
-                    }
                 }
             }
             val encodeTimelapseFrame: ((com.meteorcam.camera.stack.GradedFrame) -> Unit)? = if (videoEncoder == null) {
@@ -924,6 +918,10 @@ class CameraEngine(
         if (worker.gradeFailures > 0) {
             notes += "${worker.gradeFailures} frames could not be graded for the timelapse."
         }
+        if (worker.timelapseDropped > 0) {
+            notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
+        }
+        notes += "Star lock broke ${stack.motionEvents} times. Those frames stayed in the timelapse."
         if (stack.integrated == 0) {
             notes += "No stack file was written."
             return notes
@@ -943,8 +941,19 @@ class CameraEngine(
                     createdAtEpochMs = startedMs,
                     lensLabel = camera.lensLabel,
                 )
-                store.writeDarkRecord(darkDir, record)
-                notes += "Master dark ${record.id} saved from ${stack.integrated} frames at ${record.width}x${record.height}."
+                val quality = measureDarkQuality(
+                    stack.mean,
+                    blackLevelOf(camera.blackLevelPattern),
+                    stack.width,
+                    stack.height,
+                )
+                val rated = record.copy(
+                    qualityScore = quality.score,
+                    qualityNote = quality.label,
+                )
+                store.writeDarkRecord(darkDir, rated)
+                notes += "Master dark ${rated.id} saved from ${stack.integrated} frames at ${rated.width}x${rated.height}."
+                notes += "Dark quality ${quality.score}/100, ${quality.label.lowercase()}."
                 if (!darkLooksCovered(stack.mean, blackLevelOf(camera.blackLevelPattern))) {
                     notes += "This master dark is brighter than a covered lens. Cover the lens fully and capture it again."
                 }
@@ -957,6 +966,8 @@ class CameraEngine(
                     alignmentSkips = worker.alignmentSkips,
                     bufferOverflows = overflows,
                     previewRevision = 7,
+                    motionEvents = stack.motionEvents,
+                    heldFrames = stack.heldFrames,
                 )
                 store.writeStackRecord(dir, record)
                 store.writeFloatFile(dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32"), stack.mean)
@@ -1456,7 +1467,7 @@ class CameraEngine(
             notes += "RAW size ${image.width}x${image.height} did not match the stack."
             return false
         }
-        if (worker.depth() >= worker.capacity) {
+        if (worker.depth() >= worker.capacity && !worker.waitForRoom(120L)) {
             notes += fullBufferNote(worker)
             return false
         }
@@ -1473,7 +1484,7 @@ class CameraEngine(
                 return false
             }
         }
-        if (!worker.offer(samples)) {
+        if (!worker.offer(samples, 80L)) {
             worker.recycleSamples(samples)
             notes += fullBufferNote(worker)
             return false

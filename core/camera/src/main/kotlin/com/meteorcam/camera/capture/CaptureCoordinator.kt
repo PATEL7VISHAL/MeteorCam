@@ -568,7 +568,11 @@ class CaptureCoordinator(private val context: Context) {
                     _benchmarkText.value = finished.benchmarkText
                     refreshFiles()
                     if (_capture.value.phase != EnginePhase.CAPTURING) {
-                        _capture.value = _capture.value.copy(phase = EnginePhase.PREVIEW, message = "Saved")
+                        val latestDark = if (ready.work.plan.integrateAsDark) _darks.value.firstOrNull() else null
+                        val saved = latestDark?.qualityScore?.let { score ->
+                            "Saved · dark quality $score/100 · ${latestDark.qualityNote.ifEmpty { "rated" }}"
+                        } ?: "Saved"
+                        _capture.value = _capture.value.copy(phase = EnginePhase.PREVIEW, message = saved)
                     }
                 } catch (error: Exception) {
                     if (_capture.value.phase != EnginePhase.CAPTURING) {
