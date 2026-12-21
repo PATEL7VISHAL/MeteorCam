@@ -97,7 +97,14 @@ fun MeteorNav(coordinator: CaptureCoordinator) {
                 )
             }
             composable("settings") {
-                SettingsScreen(coordinator, onOpenProcessing = { nav.navigate("processing") })
+                SettingsScreen(
+                    coordinator,
+                    onOpenProcessing = { nav.navigate("processing") },
+                    onOpenCompatibility = { nav.navigate("compatibility") },
+                )
+            }
+            composable("compatibility") {
+                com.meteorcam.app.ui.settings.CompatibilityScreen(coordinator, onBack = { nav.popBackStack() })
             }
         }
     }

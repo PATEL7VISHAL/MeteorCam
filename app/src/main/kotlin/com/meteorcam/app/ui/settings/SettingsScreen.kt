@@ -28,12 +28,20 @@ import com.meteorcam.session.model.StorageBudget
 import com.meteorcam.session.report.formatBytes
 
 @Composable
-fun SettingsScreen(coordinator: CaptureCoordinator, onOpenProcessing: () -> Unit) {
+fun SettingsScreen(
+    coordinator: CaptureCoordinator,
+    onOpenProcessing: () -> Unit,
+    onOpenCompatibility: () -> Unit,
+) {
     val settings by coordinator.settings.collectAsStateWithLifecycle()
     val disk by coordinator.diskBytes.collectAsStateWithLifecycle()
     val galleryNote by coordinator.galleryNote.collectAsStateWithLifecycle()
+    val fit by coordinator.fit.collectAsStateWithLifecycle()
     var folder by remember(settings.galleryRelativePath) { mutableStateOf(settings.galleryRelativePath) }
-    LaunchedEffect(Unit) { coordinator.refreshFiles() }
+    LaunchedEffect(Unit) {
+        coordinator.refreshFiles()
+        coordinator.refreshFit()
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -42,6 +50,11 @@ fun SettingsScreen(coordinator: CaptureCoordinator, onOpenProcessing: () -> Unit
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall)
+        CompatibilityTile(
+            level = fit?.overall,
+            summary = fit?.summary ?: "Checking this phone…",
+            onOpen = onOpenCompatibility,
+        )
         Text("Gallery folder", style = MaterialTheme.typography.titleMedium)
         Text(
             "Session previews are copied here so they show in the phone gallery. The folder is created if it is missing. Default is DCIM/MeteorCam.",

@@ -5,6 +5,7 @@ import com.meteorcam.session.analysis.sessionSpace
 import com.meteorcam.session.analysis.ViewMeter
 import com.meteorcam.session.analysis.analyzeFrames
 import com.meteorcam.session.analysis.applyViewMeter
+import com.meteorcam.session.analysis.clampViewMeter
 import com.meteorcam.session.analysis.buildPlan
 import com.meteorcam.session.analysis.estimateCapture
 import com.meteorcam.session.analysis.evaluateStorage
@@ -341,6 +342,19 @@ class SessionLogicTest {
     }
 
     @Test
+    fun deletingADarkRemovesOnlyThatMasterFolder() {
+        val root = Files.createTempDirectory("meteorcam-dark-delete")
+        val store = MeteorStore(root)
+        store.prepare()
+        val dark = store.allocateDark(Instant.parse("2026-12-21T00:00:00Z"), java.time.ZoneOffset.UTC)
+        Files.write(dark.resolve("master.f32"), byteArrayOf(1, 2, 3, 4))
+        assertTrue(Files.isDirectory(dark))
+        assertTrue(store.deleteDark(dark.fileName.toString()))
+        assertFalse(Files.exists(dark))
+        assertFalse(store.deleteDark("../Sessions"))
+    }
+
+    @Test
     fun byteLabelsUseDecimalUnits() {
         assertEquals("500.0 MB", formatBytes(StorageBudget.PREFERRED_BYTES))
         assertEquals("1.00 GB", formatBytes(StorageBudget.DEFAULT_BUDGET_BYTES))
@@ -438,6 +452,9 @@ class SessionLogicTest {
         assertEquals(3200, snap.settings.iso)
         assertTrue(snap.note!!.contains("clamped"))
         assertTrue(snap.note!!.contains("9000"))
+        val meter = clampViewMeter(ViewMeter(exposureTimeNs = 60_000_000_000L, iso = 9000), camera)
+        assertEquals(camera.exposureTimeMaxNs, meter.exposureTimeNs)
+        assertEquals(3200, meter.iso)
     }
 
     @Test

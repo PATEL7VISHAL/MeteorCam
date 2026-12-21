@@ -24,12 +24,21 @@ internal class TimelapseEncoder(
     private var yBytes: ByteArray? = null
     private var uBytes: ByteArray? = null
     private var vBytes: ByteArray? = null
+    private var encodeWidth = 0
+    private var encodeHeight = 0
 
+    private fun note(text: String) {
+        android.util.Log.e("MeteorCam", text)
+    }
+
+    @Synchronized
     fun add(frame: GradedFrame) {
         if (failed) return
         try {
             val (width, height) = frame.uprightSize()
             val encoder = codec ?: start(width, height) ?: return
+            val outWidth = encodeWidth
+            val outHeight = encodeHeight
             var index = -1
             // The codec can be briefly busy. Drain and retry before giving up on the whole video.
             for (attempt in 0 until 100) {
@@ -39,41 +48,57 @@ internal class TimelapseEncoder(
             }
             if (index < 0) {
                 failed = true
+                note("Timelapse encoder had no input buffer for ${outWidth}x$outHeight")
                 return
             }
             val image = encoder.getInputImage(index)
             if (image == null) {
                 failed = true
+                note("Timelapse encoder did not give an input image for ${outWidth}x$outHeight")
                 return
             }
-            writeYuv(frame, image, width, height)
+            writeYuv(frame, image, outWidth, outHeight)
             val timeUs = frames * 1_000_000L / frameRate
-            val tight = width * height * 3 / 2
+            val tight = outWidth * outHeight * 3 / 2
             val capacity = image.planes[0].buffer.capacity()
             val size = if (capacity in 1 until tight) capacity else tight
             encoder.queueInputBuffer(index, 0, size, timeUs, 0)
             frames += 1
             drain(encoder, end = false)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             failed = true
+            note("Timelapse frame could not be encoded: ${error.javaClass.simpleName}: ${error.message}")
         }
     }
 
+    @Synchronized
     fun finish(): Boolean {
         val encoder = codec
-        if (encoder == null || failed || frames == 0) {
+        if (encoder == null || frames == 0) {
             release()
             return false
         }
         return try {
-            val index = encoder.dequeueInputBuffer(10_000)
+            var index = -1
+            for (attempt in 0 until 50) {
+                drain(encoder, end = false)
+                index = encoder.dequeueInputBuffer(20_000)
+                if (index >= 0) break
+            }
             if (index >= 0) {
                 encoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            } else {
+                note("Timelapse encoder had no buffer for the end of stream")
             }
             drain(encoder, end = true)
             release()
-            file.isFile && file.length() > 0L
-        } catch (_: Exception) {
+            val ready = !failed && file.isFile && file.length() > 0L
+            if (!ready) {
+                note("Timelapse file was not finished. failed=$failed frames=$frames size=${file.length()}")
+            }
+            ready
+        } catch (error: Exception) {
+            note("Timelapse encoder could not finish: ${error.javaClass.simpleName}: ${error.message}")
             release()
             false
         }
@@ -84,7 +109,23 @@ internal class TimelapseEncoder(
             failed = true
             return null
         }
+        // Keep the current size whenever this phone can encode it. Retry once, then fall back only if needed.
+        startAt(width, height)?.let { return it }
+        startAt(width, height)?.let { return it }
+        val smaller = smallerSupportedSize(width, height) ?: run {
+            failed = true
+            return null
+        }
+        note("Timelapse encoder is using ${smaller.first}x${smaller.second} because ${width}x$height did not start")
+        return startAt(smaller.first, smaller.second).also { encoder ->
+            if (encoder == null) failed = true
+        }
+    }
+
+    private fun startAt(width: Int, height: Int): MediaCodec? {
         return try {
+            release()
+            if (file.exists()) file.delete()
             val format = MediaFormat.createVideoFormat(MIME, width, height)
             format.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
@@ -98,12 +139,45 @@ internal class TimelapseEncoder(
             encoder.start()
             muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             codec = encoder
+            encodeWidth = width
+            encodeHeight = height
             encoder
-        } catch (_: Exception) {
-            failed = true
+        } catch (error: Exception) {
+            note("Timelapse encoder could not start for ${width}x$height: ${error.javaClass.simpleName}: ${error.message}")
             release()
             null
         }
+    }
+
+    /** Picks a smaller even size this encoder reports as supported. Used only after the full size fails. */
+    private fun smallerSupportedSize(width: Int, height: Int): Pair<Int, Int>? {
+        val probe = try {
+            MediaCodec.createEncoderByType(MIME)
+        } catch (_: Exception) {
+            return null
+        }
+        return try {
+            val caps = probe.codecInfo.getCapabilitiesForType(MIME).videoCapabilities ?: return null
+            var scale = 0.95
+            while (scale >= 0.25) {
+                val nextWidth = alignDown((width * scale).toInt(), caps.widthAlignment.coerceAtLeast(2))
+                val nextHeight = alignDown((height * scale).toInt(), caps.heightAlignment.coerceAtLeast(2))
+                if (nextWidth >= 128 && nextHeight >= 128 && caps.isSizeSupported(nextWidth, nextHeight)) {
+                    return nextWidth to nextHeight
+                }
+                scale -= 0.05
+            }
+            null
+        } catch (_: Exception) {
+            null
+        } finally {
+            probe.release()
+        }
+    }
+
+    private fun alignDown(value: Int, alignment: Int): Int {
+        val step = alignment.coerceAtLeast(2)
+        return (value - value % step).coerceAtLeast(0)
     }
 
     private fun drain(encoder: MediaCodec, end: Boolean) {
@@ -156,6 +230,10 @@ internal class TimelapseEncoder(
         yBytes = null
         uBytes = null
         vBytes = null
+        encodeWidth = 0
+        encodeHeight = 0
+        muxerStarted = false
+        track = -1
     }
 
     private fun writeYuv(frame: GradedFrame, image: android.media.Image, width: Int, height: Int) {
@@ -188,7 +266,7 @@ internal class TimelapseEncoder(
             val yRow = y * yStride
             val chromaRow = (y / 2) * uStride
             for (x in 0 until width) {
-                val pixel = uprightPixel(src, srcWidth, srcHeight, turn, x, y)
+                val pixel = sampleUpright(src, srcWidth, srcHeight, turn, x, y, width, height)
                 val r = pixel shr 16 and 0xFF
                 val g = pixel shr 8 and 0xFF
                 val b = pixel and 0xFF
@@ -217,6 +295,23 @@ internal class TimelapseEncoder(
         putAll(yPlane.buffer, yBytes)
         putAll(uPlane.buffer, uBytes)
         if (vBytes != null && vPlane != null) putAll(vPlane.buffer, vBytes)
+    }
+
+    private fun sampleUpright(
+        src: IntArray,
+        srcWidth: Int,
+        srcHeight: Int,
+        turn: Int,
+        x: Int,
+        y: Int,
+        outWidth: Int,
+        outHeight: Int,
+    ): Int {
+        val uprightWidth = if (turn == 90 || turn == 270) srcHeight else srcWidth
+        val uprightHeight = if (turn == 90 || turn == 270) srcWidth else srcHeight
+        val srcX = if (outWidth == uprightWidth) x else (x.toLong() * uprightWidth / outWidth).toInt()
+        val srcY = if (outHeight == uprightHeight) y else (y.toLong() * uprightHeight / outHeight).toInt()
+        return uprightPixel(src, srcWidth, srcHeight, turn, srcX, srcY)
     }
 
     private fun uprightPixel(src: IntArray, srcWidth: Int, srcHeight: Int, turn: Int, x: Int, y: Int): Int {

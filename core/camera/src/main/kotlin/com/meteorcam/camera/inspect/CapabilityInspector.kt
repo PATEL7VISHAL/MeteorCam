@@ -39,7 +39,7 @@ class CapabilityInspector(
             val cameras = ids.map { id ->
                 try {
                     inspectCamera(id, notes)
-                } catch (error: Exception) {
+                } catch (error: Throwable) {
                     CameraCapability(
                         cameraId = id,
                         error = error.message ?: error.javaClass.simpleName,
@@ -378,7 +378,7 @@ class CapabilityInspector(
     }
 
     private fun maximumResolutionRawSizes(chars: CameraCharacteristics, ultraHigh: Boolean): List<StreamSize> {
-        if (!ultraHigh) return emptyList()
+        if (!ultraHigh || Build.VERSION.SDK_INT < 31) return emptyList()
         val map = try {
             chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
         } catch (_: IllegalArgumentException) {
@@ -396,7 +396,7 @@ class CapabilityInspector(
         val parts = combo.streamsInformation.map { info ->
             val sizes = info.availableSizes
             val sizeText = when {
-                info.isMaximumSize -> "maximum size"
+                maximumSizeStream(info) -> "maximum size"
                 sizes.isEmpty() -> "no size"
                 else -> sizes.joinToString(",") { "${it.width}x${it.height}" }
             }
@@ -406,6 +406,15 @@ class CapabilityInspector(
         if (!raw) return null
         return "${combo.description}: ${parts.joinToString(" + ")}"
     }
+
+    private fun maximumSizeStream(info: MandatoryStreamCombination.MandatoryStreamInformation): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return false
+        return maximumSizeStreamApi31(info)
+    }
+
+    @RequiresApi(31)
+    private fun maximumSizeStreamApi31(info: MandatoryStreamCombination.MandatoryStreamInformation): Boolean =
+        info.isMaximumSize
 
     private fun duration(value: Long): Long = if (value < 0) 0 else value
 }

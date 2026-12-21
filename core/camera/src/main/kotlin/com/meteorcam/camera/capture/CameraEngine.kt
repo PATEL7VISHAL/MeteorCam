@@ -694,7 +694,9 @@ class CameraEngine(
         val dir = work.dir
         val plan = work.plan
         val videoFile = dir.resolve("timelapse.mp4").toFile()
-        // Finish the encoder before the preview. The codec buffers are no longer needed once the grade queue is drained.
+        // Drain grading and encoding first. Closing the encoder earlier can cut the video off while frames are still being written.
+        worker?.finish()
+        // Then close the encoder before the preview. The codec buffers are no longer needed.
         val videoReady = encoder?.finish() == true
         val stackNotes = when {
             worker == null && !plan.timelapseEnabled -> publishStillJpeg(dir, work.frames, plan)
@@ -940,6 +942,7 @@ class CameraEngine(
                     frameCount = stack.integrated,
                     createdAtEpochMs = startedMs,
                     lensLabel = camera.lensLabel,
+                    sessionId = dir.fileName.toString(),
                 )
                 val quality = measureDarkQuality(
                     stack.mean,
@@ -2065,8 +2068,19 @@ class CameraEngine(
         }
         val array = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         if (array != null) builder.set(CaptureRequest.SCALER_CROP_REGION, array)
-        if (characteristics?.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ZOOM_RATIO) == true) {
+        val zoomKeys = characteristics?.availableCaptureRequestKeys
+        if (zoomKeys?.contains(CaptureRequest.CONTROL_ZOOM_RATIO) == true) {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, if (!still && camera.cropFactor > 1) lensZoom else 1f)
+        } else if (!still && camera.cropFactor > 1 && array != null) {
+            // Android 10 has no zoom-ratio key. A centered crop keeps the 2x viewfinder on that path.
+            val cropW = array.width() / camera.cropFactor
+            val cropH = array.height() / camera.cropFactor
+            val left = array.left + (array.width() - cropW) / 2
+            val top = array.top + (array.height() - cropH) / 2
+            builder.set(
+                CaptureRequest.SCALER_CROP_REGION,
+                android.graphics.Rect(left, top, left + cropW, top + cropH),
+            )
         }
     }
 

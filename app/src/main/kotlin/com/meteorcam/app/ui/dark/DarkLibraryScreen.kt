@@ -17,11 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +80,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     var darkFrames by remember { mutableIntStateOf(20) }
     var warmupFrames by remember { mutableIntStateOf(0) }
     var warmupOpen by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
     val camera = report?.cameras?.firstOrNull { it.cameraId == darkCameraId && it.error == null }
         ?: report?.cameras?.firstOrNull { it.cameraId == settings.cameraId && it.error == null }
 
@@ -92,8 +95,16 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
         } ?: return@LaunchedEffect
         val iso = if (isoFollowsScene(settings)) meter?.iso ?: settings.iso else settings.iso
         darkCameraId = source.cameraId
-        darkShutterNs = shutter
-        darkIso = iso
+        darkShutterNs = shutter.let { value ->
+            val min = source.exposureTimeMinNs
+            val max = source.exposureTimeMaxNs
+            if (min != null && max != null && max >= min) value.coerceIn(min, max) else value
+        }
+        darkIso = iso.let { value ->
+            val min = source.isoMin
+            val max = source.isoMax
+            if (min != null && max != null && max >= min) value.coerceIn(min, max) else value
+        }
         copied = true
     }
 
@@ -242,25 +253,28 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
             Text("No master darks yet.")
         }
         darks.forEach { dark ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DarkQualityDot(dark.qualityScore)
-                Text(dark.id, style = MaterialTheme.typography.titleSmall)
-            }
-            Text(
-                "Lens ${dark.lensLabel.ifEmpty { "1" }}x (camera ${dark.cameraId}) · ${dark.width}×${dark.height} · ISO ${dark.iso} · " +
-                    "${formatNs(dark.exposureNs)} · ${dark.frameCount} frames",
-            )
-            Text(
-                dark.qualityScore?.let { score ->
-                    "Quality $score/100 · ${dark.qualityNote.ifEmpty { darkQualityLabel(score) }}"
-                } ?: "Quality not rated",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                Instant.ofEpochMilli(dark.createdAtEpochMs).toString(),
-                style = MaterialTheme.typography.bodySmall,
+            DarkMasterTile(
+                dark = dark,
+                enabled = !busy,
+                onDelete = { pendingDelete = dark.id },
             )
         }
+    }
+    pendingDelete?.let { id ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete this dark?") },
+            text = { Text("The master dark and its Dark capture session will be removed.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        coordinator.deleteDark(id)
+                        pendingDelete = null
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -322,6 +336,49 @@ private fun DarkLensRow(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DarkMasterTile(
+    dark: com.meteorcam.session.model.DarkRecord,
+    enabled: Boolean,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DarkQualityDot(dark.qualityScore)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(dark.id, style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Lens ${dark.lensLabel.ifEmpty { "1" }}x · ISO ${dark.iso} · ${formatNs(dark.exposureNs)} · ${dark.frameCount} frames",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                dark.qualityScore?.let { score ->
+                    "Quality $score/100 · ${dark.qualityNote.ifEmpty { darkQualityLabel(score) }}"
+                } ?: "Quality not rated",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .clickable(enabled = enabled, onClick = onDelete),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("✕", style = MaterialTheme.typography.titleMedium)
         }
     }
 }

@@ -685,6 +685,25 @@ data class ViewMeter(
     val iso: Int,
 )
 
+/** Some phones report a meter value outside the RAW ISO or shutter range they advertise. */
+fun clampViewMeter(meter: ViewMeter, camera: CameraCapability): ViewMeter {
+    val minNs = camera.exposureTimeMinNs
+    val maxNs = camera.exposureTimeMaxNs
+    val exposure = if (minNs != null && maxNs != null && maxNs >= minNs) {
+        meter.exposureTimeNs.coerceIn(minNs, maxNs)
+    } else {
+        meter.exposureTimeNs
+    }
+    val minIso = camera.isoMin
+    val maxIso = camera.isoMax
+    val iso = if (minIso != null && maxIso != null && maxIso >= minIso) {
+        meter.iso.coerceIn(minIso, maxIso)
+    } else {
+        meter.iso
+    }
+    return ViewMeter(exposure, iso)
+}
+
 data class SettingsSnap(
     val settings: UserSettings,
     val note: String? = null,

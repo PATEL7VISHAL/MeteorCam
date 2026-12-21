@@ -117,7 +117,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     val darks by coordinator.darks.collectAsStateWithLifecycle()
     val presets by coordinator.presets.collectAsStateWithLifecycle()
     val saving by coordinator.saving.collectAsStateWithLifecycle()
+    val fit by coordinator.fit.collectAsStateWithLifecycle()
     var granted by remember { mutableStateOf(false) }
+    var fitHint by remember { mutableStateOf<String?>(null) }
     var dial by remember { mutableStateOf(Dial.SHUTTER) }
     var paceHeadline by remember { mutableStateOf<String?>(null) }
     var more by remember { mutableStateOf(false) }
@@ -130,10 +132,20 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
         granted = result[Manifest.permission.CAMERA] == true
     }
     LaunchedEffect(Unit) {
-        permission.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS))
+        permission.launch(cameraPermissionNames())
     }
     LaunchedEffect(granted) {
         if (granted) coordinator.inspect()
+    }
+    LaunchedEffect(fit?.astroReady, fit?.cause) {
+        if (fit?.astroReady == false) {
+            fitHint = fit?.cause ?: "This phone cannot run Astro capture."
+        }
+    }
+    LaunchedEffect(fitHint) {
+        if (fitHint == null) return@LaunchedEffect
+        delay(4_000)
+        fitHint = null
     }
     LaunchedEffect(countdown) {
         if (countdown <= 0) return@LaunchedEffect
@@ -234,7 +246,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 ) {
                     Text("Camera permission is required.", color = Color.White)
                     TextButton(onClick = {
-                        permission.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS))
+                        permission.launch(cameraPermissionNames())
                     }) { Text("Grant camera access") }
                 }
             } else {
@@ -271,6 +283,19 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                         texture.fitPreview()
                         if (texture.width == 0) texture.post { texture.fitPreview() }
                     },
+                )
+            }
+            fitHint?.let { hint ->
+                Text(
+                    text = hint,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
             val captureStatus = when {
@@ -569,8 +594,13 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val astroOn = settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled)
+                val astroReady = fit?.astroReady != false
+                val astroOn = astroReady && settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled)
                 SideControl("Astro", astroOn, !capturing) {
+                    if (!astroReady) {
+                        fitHint = fit?.cause ?: "This phone cannot run Astro capture."
+                        return@SideControl
+                    }
                     coordinator.updateSettings {
                         if (astroOn) {
                             it.copy(astroEnabled = false)
@@ -1356,3 +1386,10 @@ internal fun PresetButton(
         }
     }
 }
+
+private fun cameraPermissionNames(): Array<String> =
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        arrayOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+        arrayOf(Manifest.permission.CAMERA)
+    }

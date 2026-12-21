@@ -232,6 +232,8 @@ data class DarkRecord(
     /** 0–100 dark quality. Null on masters saved before this rating existed. */
     val qualityScore: Int? = null,
     val qualityNote: String = "",
+    /** DarkMaster session folder written with this master, if known. */
+    val sessionId: String = "",
 )
 
 @Serializable

@@ -12,7 +12,7 @@ android {
     }
     defaultConfig {
         applicationId = "com.meteorcam.app"
-        minSdk = 31
+        minSdk = 29
         targetSdk = 37
         versionCode = 34
         versionName = "0.0.32-beta"

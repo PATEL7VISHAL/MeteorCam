@@ -10,6 +10,7 @@ import com.meteorcam.camera.inspect.CapabilityInspector
 import com.meteorcam.camera.stack.writeStackPreview
 import com.meteorcam.session.analysis.ViewMeter
 import com.meteorcam.session.analysis.applyViewMeter
+import com.meteorcam.session.analysis.clampViewMeter
 import com.meteorcam.session.analysis.buildPlan
 import com.meteorcam.session.analysis.formatDuration
 import com.meteorcam.session.analysis.isoFollowsScene
@@ -65,6 +66,8 @@ class CaptureCoordinator(private val context: Context) {
     val settingsNote: StateFlow<String?> = _settingsNote.asStateFlow()
     private val _capability = MutableStateFlow<DeviceCapabilityReport?>(null)
     val capability: StateFlow<DeviceCapabilityReport?> = _capability.asStateFlow()
+    private val _fit = MutableStateFlow<com.meteorcam.session.analysis.DeviceFit?>(null)
+    val fit: StateFlow<com.meteorcam.session.analysis.DeviceFit?> = _fit.asStateFlow()
     private val _capabilityText = MutableStateFlow<String?>(null)
     val capabilityText: StateFlow<String?> = _capabilityText.asStateFlow()
     private val _benchmarkText = MutableStateFlow<String?>(null)
@@ -115,11 +118,13 @@ class CaptureCoordinator(private val context: Context) {
 
     init {
         engine.onViewMeter = { meter ->
+            val camera = selectedCamera()
+            val clamped = if (camera != null) clampViewMeter(meter, camera) else meter
             val current = _viewMeter.value
             val moved = current == null ||
-                current.iso != meter.iso ||
-                kotlin.math.abs(current.exposureTimeNs - meter.exposureTimeNs) > current.exposureTimeNs / 12
-            if (moved) _viewMeter.value = meter
+                current.iso != clamped.iso ||
+                kotlin.math.abs(current.exposureTimeNs - clamped.exposureTimeNs) > current.exposureTimeNs / 12
+            if (moved) _viewMeter.value = clamped
         }
     }
 
@@ -209,7 +214,34 @@ class CaptureCoordinator(private val context: Context) {
                 store.writeSettings(snap.settings)
             }
             _settingsNote.value = snap.note
+            refreshFit(report)
+            val camera = selectedCamera()
+            val meter = _viewMeter.value
+            if (camera != null && meter != null) {
+                _viewMeter.value = clampViewMeter(meter, camera)
+            }
             refreshFiles()
+        }
+    }
+
+    fun refreshFit(report: DeviceCapabilityReport? = _capability.value) {
+        if (report == null) return
+        val activityManager = context.getSystemService(android.app.ActivityManager::class.java)
+        val gles = activityManager?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+        val ramInfo = android.app.ActivityManager.MemoryInfo()
+        activityManager?.getMemoryInfo(ramInfo)
+        val fit = com.meteorcam.session.analysis.evaluateDeviceFit(
+            sdkInt = android.os.Build.VERSION.SDK_INT,
+            heapBytes = Runtime.getRuntime().maxMemory(),
+            glesVersion = gles,
+            cameras = report.cameras,
+            totalRamBytes = ramInfo.totalMem.takeIf { it > 0L },
+            freeStorageBytes = store.usableBytes().takeIf { it >= 0L },
+        )
+        _fit.value = fit
+        if (!fit.astroReady && _settings.value.astroEnabled) {
+            _settings.value = _settings.value.copy(astroEnabled = false)
+            store.writeSettings(_settings.value)
         }
     }
 
@@ -302,6 +334,40 @@ class CaptureCoordinator(private val context: Context) {
         }
             changed
         }
+    }
+
+    fun deleteDark(id: String) {
+        if (_capture.value.phase == EnginePhase.CAPTURING) return
+        val dark = _darks.value.firstOrNull { it.id == id } ?: return
+        scope.launch {
+            val linked = linkedDarkSessions(dark)
+            for (name in linked) {
+                val dir = store.sessionsDir.resolve(name)
+                val gallery = store.readGalleryLocation(dir)
+                if (gallery != null) {
+                    runCatching { GalleryStore(context).deletePublished(gallery) }
+                }
+                store.deleteSession(name)
+            }
+            store.deleteDark(dark.id)
+            refreshFiles()
+        }
+    }
+
+    private fun linkedDarkSessions(dark: DarkRecord): List<String> {
+        val names = mutableListOf<String>()
+        if (dark.sessionId.isNotEmpty()) names += dark.sessionId
+        for (session in store.listSessions()) {
+            val manifest = session.manifest
+            if (!manifest.plan.integrateAsDark && !manifest.directoryName.startsWith("DarkMaster")) continue
+            val notes = manifest.notes.joinToString(" ")
+            val sameRun = manifest.plan.cameraId == dark.cameraId &&
+                manifest.plan.iso == dark.iso &&
+                manifest.plan.exposureTimeNs == dark.exposureNs &&
+                kotlin.math.abs(manifest.startedAtEpochMs - dark.createdAtEpochMs) < 5 * 60_000L
+            if (notes.contains(dark.id) || sameRun) names += manifest.directoryName
+        }
+        return names.distinct()
     }
 
     fun deleteSessions(ids: List<String>) {

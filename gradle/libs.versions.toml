@@ -2,7 +2,7 @@
 agp = "9.5.3"
 kotlin = "2.2.10"
 compileSdk = "37.2"
-minSdk = "31"
+minSdk = "29"
 targetSdk = "37"
 composeBom = "2026.12.00"
 activityCompose = "1.13.0"

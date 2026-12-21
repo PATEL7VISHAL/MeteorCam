@@ -68,6 +68,7 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 - Quick presets (`QuickPresets.kt`) are generated from the camera limits into `presets.json`; user presets are kept on regeneration.
 - The camera screen checks for a matching dark when the shutter is pressed, before any countdown. Choosing a dark locks shutter and ISO. The Dark tab copies the camera lens, shutter, and ISO once when it opens, then keeps its own lens and exposure. Changing those Dark controls does not change the camera screen. The Dark tab uses the last light capture's values when shutter or ISO is automatic.
 - `assembleRelease` is minified and signed with the debug key for local installs. Use a real keystore to publish.
+- The app installs on Android 10 and newer. After the camera report is ready, Settings shows a compatibility check. If RAW, manual exposure, or stack memory is missing, Astro stays off. Low phone RAM or low free storage is shown as a yellow limit.
 
 ## Post-processing threads
 

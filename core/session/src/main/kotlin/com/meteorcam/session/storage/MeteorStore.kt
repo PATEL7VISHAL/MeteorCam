@@ -18,13 +18,16 @@ import com.meteorcam.session.stack.writeFloatSamples
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.stream.Stream
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 
@@ -43,6 +46,19 @@ internal fun queryUsableBytes(root: Path, nioUsableSpace: (Path) -> Long = ::nio
 }
 
 private fun nioUsableSpace(root: Path): Long = Files.getFileStore(root).usableSpace
+
+/** Android 10 and 11 do not have Files.readString. */
+private fun readUtf8(path: Path): String =
+    Files.newBufferedReader(path, StandardCharsets.UTF_8).use { it.readText() }
+
+/** Android 10 through 13 do not have Path.of. */
+private fun pathOf(text: String): Path = Paths.get(text)
+
+/** Android 10 through 13 do not have Stream.toList. */
+private fun <T> Stream<T>.asList(): List<T> = iterator().asSequence().toList()
+
+/** Android 10 through 13 do not have LocalDate.ofInstant. */
+private fun localDate(now: Instant, zone: ZoneId): LocalDate = now.atZone(zone).toLocalDate()
 
 class MeteorStore(val root: Path) {
     private val json = Json {
@@ -72,7 +88,7 @@ class MeteorStore(val root: Path) {
         val path = root.resolve("settings.json")
         if (!Files.isRegularFile(path)) return UserSettings()
         return try {
-            json.decodeFromString(UserSettings.serializer(), Files.readString(path))
+            json.decodeFromString(UserSettings.serializer(), readUtf8(path))
         } catch (_: Exception) {
             UserSettings()
         }
@@ -89,7 +105,7 @@ class MeteorStore(val root: Path) {
         return try {
             json.decodeFromString(
                 kotlinx.serialization.builtins.ListSerializer(com.meteorcam.session.analysis.QuickPreset.serializer()),
-                Files.readString(path),
+                readUtf8(path),
             ).takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
@@ -119,7 +135,7 @@ class MeteorStore(val root: Path) {
         val path = reportsDir.resolve("capability.json")
         if (!Files.isRegularFile(path)) return null
         return try {
-            json.decodeFromString(DeviceCapabilityReport.serializer(), Files.readString(path))
+            json.decodeFromString(DeviceCapabilityReport.serializer(), readUtf8(path))
         } catch (_: Exception) {
             null
         }
@@ -129,7 +145,7 @@ class MeteorStore(val root: Path) {
         val path = sessionDir.resolve(SessionLayout.MASTER_DIR).resolve("stack.json")
         if (!Files.isRegularFile(path)) return null
         return try {
-            json.decodeFromString(StackRecord.serializer(), Files.readString(path))
+            json.decodeFromString(StackRecord.serializer(), readUtf8(path))
         } catch (_: Exception) {
             null
         }
@@ -139,7 +155,7 @@ class MeteorStore(val root: Path) {
         val path = reportsDir.resolve(SessionLayout.FRAME_MEASUREMENT)
         if (!Files.isRegularFile(path)) return null
         return try {
-            json.decodeFromString(FrameMeasurement.serializer(), Files.readString(path))
+            json.decodeFromString(FrameMeasurement.serializer(), readUtf8(path))
         } catch (_: Exception) {
             null
         }
@@ -149,7 +165,7 @@ class MeteorStore(val root: Path) {
         val path = reportsDir.resolve(SessionLayout.PHONE_THROUGHPUT)
         if (!Files.isRegularFile(path)) return null
         return try {
-            json.decodeFromString(PhoneThroughput.serializer(), Files.readString(path))
+            json.decodeFromString(PhoneThroughput.serializer(), readUtf8(path))
         } catch (_: Exception) {
             null
         }
@@ -175,10 +191,10 @@ class MeteorStore(val root: Path) {
     fun measurementFromSavedSessions(): FrameMeasurement? {
         val sessions = listSessions()
         for (session in sessions) {
-            val path = Path.of(session.directoryPath).resolve(SessionLayout.FRAMES_JSON)
+            val path = pathOf(session.directoryPath).resolve(SessionLayout.FRAMES_JSON)
             if (!Files.isRegularFile(path)) continue
             val log = try {
-                json.decodeFromString(FrameLog.serializer(), Files.readString(path))
+                json.decodeFromString(FrameLog.serializer(), readUtf8(path))
             } catch (_: Exception) {
                 continue
             }
@@ -190,9 +206,9 @@ class MeteorStore(val root: Path) {
 
     fun allocateSession(now: Instant, zone: ZoneId, label: String = "Session"): Path {
         prepare()
-        val date = LocalDate.ofInstant(now, zone)
+        val date = localDate(now, zone)
         val existing = if (Files.isDirectory(sessionsDir)) {
-            Files.list(sessionsDir).use { stream -> stream.map { it.name }.toList().toSet() }
+            Files.list(sessionsDir).use { stream -> stream.map { it.name }.asList().toSet() }
         } else {
             emptySet()
         }
@@ -208,9 +224,9 @@ class MeteorStore(val root: Path) {
 
     fun allocateDark(now: java.time.Instant, zone: java.time.ZoneId): Path {
         prepare()
-        val date = java.time.LocalDate.ofInstant(now, zone)
+        val date = localDate(now, zone)
         val existing = if (Files.isDirectory(darksDir)) {
-            Files.list(darksDir).use { stream -> stream.map { it.fileName.toString() }.toList().toSet() }
+            Files.list(darksDir).use { stream -> stream.map { it.fileName.toString() }.asList().toSet() }
         } else {
             emptySet()
         }
@@ -235,12 +251,12 @@ class MeteorStore(val root: Path) {
 
     fun listDarks(): List<DarkRecord> {
         if (!Files.isDirectory(darksDir)) return emptyList()
-        return Files.list(darksDir).use { stream -> stream.filter { Files.isDirectory(it) }.toList() }
+        return Files.list(darksDir).use { stream -> stream.filter { Files.isDirectory(it) }.asList() }
             .mapNotNull { dir ->
                 val path = dir.resolve("dark.json")
                 if (!Files.isRegularFile(path)) return@mapNotNull null
                 try {
-                    json.decodeFromString(DarkRecord.serializer(), Files.readString(path))
+                    json.decodeFromString(DarkRecord.serializer(), readUtf8(path))
                 } catch (_: Exception) {
                     null
                 }
@@ -342,16 +358,24 @@ class MeteorStore(val root: Path) {
         return dir.toFile().deleteRecursively()
     }
 
+    fun deleteDark(id: String): Boolean {
+        if (id.isEmpty() || id.contains('/') || id.contains('\\') || id == "." || id == "..") return false
+        val dir = darksDir.resolve(id).normalize()
+        val root = darksDir.normalize()
+        if (!dir.startsWith(root) || dir == root || !Files.isDirectory(dir)) return false
+        return dir.toFile().deleteRecursively()
+    }
+
     fun listSessions(): List<SessionSummary> {
         if (!Files.isDirectory(sessionsDir)) return emptyList()
         return Files.list(sessionsDir).use { stream ->
-            stream.filter { Files.isDirectory(it) }.toList()
+            stream.filter { Files.isDirectory(it) }.asList()
         }.mapNotNull { dir -> summaryOrNull(dir) }
             .sortedByDescending { it.manifest.startedAtEpochMs }
     }
 
     fun latestBenchmarkText(): String? =
-        listSessions().firstOrNull { it.hasBenchmark }?.let { readBenchmarkText(Path.of(it.directoryPath)) }
+        listSessions().firstOrNull { it.hasBenchmark }?.let { readBenchmarkText(pathOf(it.directoryPath)) }
 
     data class RecoveryResult(
         val interruptedIds: List<String>,
@@ -366,7 +390,7 @@ class MeteorStore(val root: Path) {
         val interrupted = mutableListOf<String>()
         val removed = mutableListOf<String>()
         val unreadable = mutableListOf<String>()
-        Files.list(sessionsDir).use { stream -> stream.filter { Files.isDirectory(it) }.toList() }
+        Files.list(sessionsDir).use { stream -> stream.filter { Files.isDirectory(it) }.asList() }
             .forEach { dir ->
                 val manifest = readManifest(dir)
                 if (manifest == null) {
@@ -418,7 +442,7 @@ class MeteorStore(val root: Path) {
         val path = dir.resolve(SessionLayout.SESSION_JSON)
         if (!Files.isRegularFile(path)) return null
         return try {
-            json.decodeFromString(SessionManifest.serializer(), Files.readString(path))
+            json.decodeFromString(SessionManifest.serializer(), readUtf8(path))
         } catch (_: Exception) {
             null
         }
@@ -428,7 +452,7 @@ class MeteorStore(val root: Path) {
         if (!Files.isDirectory(dir)) return emptyList()
         val removed = mutableListOf<String>()
         Files.walk(dir).use { stream ->
-            stream.filter { Files.isRegularFile(it) && it.name.endsWith(".tmp") }.toList()
+            stream.filter { Files.isRegularFile(it) && it.name.endsWith(".tmp") }.asList()
         }.forEach { tmp ->
             val relative = dir.relativize(tmp).toString()
             Files.deleteIfExists(tmp)
@@ -438,7 +462,7 @@ class MeteorStore(val root: Path) {
     }
 
     private fun readIfExists(path: Path): String? =
-        if (Files.isRegularFile(path)) Files.readString(path) else null
+        if (Files.isRegularFile(path)) readUtf8(path) else null
 
     private fun writeTextAtomic(target: Path, text: String) {
         writeAtomically(target) { out -> out.write(text.toByteArray(Charsets.UTF_8)) }
