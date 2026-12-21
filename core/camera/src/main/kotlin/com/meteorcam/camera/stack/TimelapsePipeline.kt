@@ -29,6 +29,7 @@ internal class TimelapsePipeline(
     private val failures = AtomicInteger(0)
     private val gradeThread = Thread(::gradeLoop, "meteorcam-grade")
     private val encodeThread = Thread(::encodeLoop, "meteorcam-encode")
+    private var primed = false
 
     val droppedFrames: Int get() = dropped.get()
     val failedFrames: Int get() = failures.get()
@@ -81,6 +82,12 @@ internal class TimelapsePipeline(
                 } finally {
                     onConsumed(frame)
                 } ?: continue
+                // The first graded frame fills the rolling average and the colour estimate. Encoding it
+                // made the clip start brighter than the frames that follow.
+                if (!primed) {
+                    primed = true
+                    continue
+                }
                 // The encoder always keeps draining, so this wait ends. A long wait means it is stuck, and the frame is dropped.
                 if (!ready.offer(graded, 30, TimeUnit.SECONDS)) {
                     dropped.incrementAndGet()

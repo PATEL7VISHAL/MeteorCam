@@ -61,7 +61,6 @@ import com.meteorcam.session.model.StorageSummary
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
 import com.meteorcam.session.stack.safeBufferFrames
-import com.meteorcam.session.stack.applyFieldRotation
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.darkLooksCovered
 import com.meteorcam.session.stack.measureDarkQuality
@@ -253,7 +252,13 @@ class CameraEngine(
         val builtPlan = built.plan ?: return CaptureRunResult.NotStarted(built.reason ?: "Capture was not started.")
         val warmup = darkWarmupFrames.coerceIn(0, 50)
         val plan = if (darkFrameCount == null) {
-            builtPlan
+            // The first RAW after the sensor leaves the viewfinder can still be unsettled.
+            // Leave that frame out of the stack and the video. A meteor on a later frame is kept.
+            val lightWarmup = if (builtPlan.stackingEnabled || builtPlan.timelapseEnabled) 1 else 0
+            builtPlan.copy(
+                warmupFrames = lightWarmup,
+                frameCount = builtPlan.frameCount?.plus(lightWarmup),
+            )
         } else {
             builtPlan.copy(
                 frameCount = darkFrameCount + warmup,
@@ -389,8 +394,7 @@ class CameraEngine(
                 null
             } else {
                 { samples ->
-                    // The first frame still primes the noise and colour estimates, and it also stays in the video.
-                    // A meteor can land on that first exposure.
+                    // Settle frames are not queued. The first kept frame primes the video and is not encoded.
                     binnedFramePixels(
                         samples,
                         outWidth,
@@ -455,7 +459,7 @@ class CameraEngine(
                     dark = darkSamples,
                     align = plan.stackingEnabled && !plan.integrateAsDark,
                     maxUnalignedFrames = unalignedKeepFrames(plan.exposureTimeNs),
-                    applyRotation = applyFieldRotation(plan.exposureTimeNs),
+                    applyRotation = true,
                     integrating = useStack,
                     makeFrame = makeTimelapseFrame,
                     encodeFrame = encodeTimelapseFrame,
@@ -493,6 +497,12 @@ class CameraEngine(
                     },
                     calibrationNote,
                     "The viewfinder meters with auto exposure. Saved frames use the exposure and ISO selected when capture started.",
+                ) + (
+                    if (!plan.integrateAsDark && plan.warmupFrames > 0) {
+                        listOf("The first RAW is a settle frame. It is left out of the stack and the video. The next frame primes the video and is not encoded.")
+                    } else {
+                        emptyList()
+                    }
                 ) + outputs.notes,
             )
             store.writeManifest(dir, manifest)
@@ -1360,11 +1370,17 @@ class CameraEngine(
                 notes += "Image timestamp ${image.timestamp} did not match the sensor timestamp $sensorTs."
             }
             val primaryJpeg = image.format == ImageFormat.JPEG
-            val warmup = plan.integrateAsDark && sequence <= plan.warmupFrames
-            if (warmup) notes += "Warm-up frame. It is not part of the master dark."
+            val warmup = sequence <= plan.warmupFrames
+            if (warmup) {
+                notes += if (plan.integrateAsDark) {
+                    "Warm-up frame. It is not part of the master dark."
+                } else {
+                    "Settle frame. It is left out of the stack and the video."
+                }
+            }
             val queued = if (primaryJpeg || warmup) true else queueForStack(image, worker, notes)
             val jpegTimestamp = sensorTs ?: image.timestamp
-            val writeDng = !primaryJpeg && plan.keepAllRaw && !plan.integrateAsDark
+            val writeDng = !primaryJpeg && plan.keepAllRaw && !plan.integrateAsDark && !warmup
             val dngPath = sessionDir.resolve(SessionLayout.RAW_DIR).resolve(rawFileName(sequence))
             val orientation = jpegOrientationDegrees(
                 sensorOrientation = camera.sensorOrientationDegrees ?: 0,

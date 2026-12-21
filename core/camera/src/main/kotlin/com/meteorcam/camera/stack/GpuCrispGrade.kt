@@ -72,7 +72,7 @@ internal class GpuCrispGrade(
             download(BUF_GREEN, green)
             download(BUF_BLUE, blue)
             val sigma = gradeNoiseSigma(luma, width, height)
-            val stars = gradeStarBalance(red, green, blue, luma, sigma, wbR, wbB)
+            val stars = gradeStarBalance(red, green, blue, luma, width, height, sigma, wbR, wbB)
             smoothing.blend(sigma, stars.first, stars.second)
             val sigmaUsed = max(smoothing.sigma, 0.25f)
             blur()
@@ -443,7 +443,10 @@ void main() {
     if (i >= uN) return;
     float inverse = 1.0 / uSigma;
     float soft = luma[i] * inverse;
-    float skyMix = clamp(1.0 - (soft - uSkyEdge) * 0.25, 0.0, 1.0);
+    float peak = raw[i] * inverse;
+    float held = luma[i] * inverse;
+    float star = peak > 10.0 ? peak : min(peak, max(held, 0.0) * 2.4);
+    float skyMix = clamp(1.0 - (star - 0.8) / uSkyEdge, 0.0, 1.0);
     float sharp = raw[i] * inverse;
     float signal = sharp + (soft - sharp) * skyMix;
     float tone;

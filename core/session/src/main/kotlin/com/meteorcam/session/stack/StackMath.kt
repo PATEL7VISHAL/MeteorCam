@@ -141,8 +141,13 @@ data class AddResult(
  * for the sum and does not round each frame back to an integer. Pixels that the
  * shift leaves outside the frame keep their previous count.
  */
-/** Short exposures turn the sky too little to need a full-frame rotation resample. */
-fun applyFieldRotation(exposureNs: Long?): Boolean = (exposureNs ?: 0L) >= 2_000_000_000L
+/**
+ * Every aligned stack measures the sky turn. The expensive resample still waits until that
+ * turn would move a corner star, so a short 0.5 s run stays on the fast shift.
+ */
+fun applyFieldRotation(exposureNs: Long? = null): Boolean {
+    return true
+}
 
 class RunningStack(
     val width: Int,
@@ -168,6 +173,12 @@ class RunningStack(
     private var lastStepAngle = 0f
     private var haveStep = false
     private var anchored = false
+    /** Total shift of the frame that currently owns [referenceStars]. */
+    private var referenceShiftX = 0f
+    private var referenceShiftY = 0f
+    private var referenceAngle = 0f
+    /** Frames matched since that reference was stored. A 0.5 s step is often a fraction of a pixel. */
+    private var framesOnReference = 0
     /** Unmatched frames kept since the last good lock. The reference stays on that lock. */
     private var keptUnaligned = 0
     /** Times the star lock broke. One meteor, plane, or bump is one event, even across several frames. */
@@ -265,12 +276,17 @@ class RunningStack(
             referenceStars = stars
             anchored = true
             keptUnaligned = 0
+            referenceShiftX = 0f
+            referenceShiftY = 0f
+            referenceAngle = 0f
+            framesOnReference = 0
             accumulate(samples, dark, 0, 0)
             integrated += 1
             return AddResult(true, 0, 0, null)
         }
         val reference = referenceStars ?: return AddResult(false, 0, 0, "The stack has no reference stars.")
-        // The reference is the last frame that matched, so the new shift is only the motion since then.
+        // Keep the same reference until the sky has moved far enough to measure. A 0.5 s step is
+        // often a fraction of a pixel, and matching every frame against the previous one drops that drift.
         val step = translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 160)
             ?: translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 400)
         if (step == null) {
@@ -296,23 +312,30 @@ class RunningStack(
             return AddResult(true, appliedX, appliedY, null)
         }
         // Keep the total in pixels. Rounding each small step would drop a drift under half a pixel.
-        // A 0.5 s frame is compared with the last matched frame for translation only. The turn across
-        // a short session stays small, and the full-frame resample cannot keep up with the next exposure.
         val stepAngle = if (applyRotation) rotationStep(reference, stars, step.first, step.second) else 0f
-        val totalX = lastShiftX + step.first
-        val totalY = lastShiftY + step.second
-        val totalAngle = if (applyRotation) lastAngle + stepAngle else 0f
+        val totalX = referenceShiftX + step.first
+        val totalY = referenceShiftY + step.second
+        val totalAngle = if (applyRotation) referenceAngle + stepAngle else 0f
         val appliedX = kotlin.math.round(totalX).toInt()
         val appliedY = kotlin.math.round(totalY).toInt()
         accumulateAligned(samples, dark, totalX, totalY, totalAngle)
-        lastStepX = step.first
-        lastStepY = step.second
-        lastStepAngle = stepAngle
+        framesOnReference += 1
+        val span = framesOnReference.coerceAtLeast(1).toFloat()
+        lastStepX = step.first / span
+        lastStepY = step.second / span
+        lastStepAngle = stepAngle / span
         haveStep = true
         lastShiftX = totalX
         lastShiftY = totalY
         lastAngle = totalAngle
-        referenceStars = stars
+        val radius = hypot(width / 2f, height / 2f)
+        if (hypot(step.first, step.second) >= 1f || abs(stepAngle) * radius >= 0.5f) {
+            referenceStars = stars
+            referenceShiftX = totalX
+            referenceShiftY = totalY
+            referenceAngle = totalAngle
+            framesOnReference = 0
+        }
         keptUnaligned = 0
         integrated += 1
         return AddResult(true, appliedX, appliedY, null)
@@ -909,6 +932,50 @@ fun bayerChannel(x: Int, y: Int, pattern: String): Int {
             else -> 1
         }
     }
+}
+
+/**
+ * Replaces isolated Bayer spikes with the same-colour neighbour median.
+ * A star core has bright same-colour neighbours, so it is left alone. Used only for the preview;
+ * the saved float stack stays unchanged.
+ */
+fun calmIsolatedBayerSpikes(mean: FloatArray, width: Int, height: Int, limit: Float = 6f) {
+    if (width < 6 || height < 6 || mean.size < width * height) return
+    var capacity = 4096
+    var indexes = IntArray(capacity)
+    var values = FloatArray(capacity)
+    var count = 0
+    for (y in 2 until height - 2) {
+        val row = y * width
+        for (x in 2 until width - 2) {
+            val i = row + x
+            val n1 = mean[i - 2]
+            val n2 = mean[i + 2]
+            val n3 = mean[i - 2 * width]
+            val n4 = mean[i + 2 * width]
+            val spread = maxOf(n1, n2, n3, n4) - minOf(n1, n2, n3, n4)
+            if (spread >= limit) continue
+            val median = medianOfFour(n1, n2, n3, n4)
+            val value = mean[i]
+            if (value > median + limit || value < median - limit) {
+                if (count == capacity) {
+                    capacity *= 2
+                    indexes = indexes.copyOf(capacity)
+                    values = values.copyOf(capacity)
+                }
+                indexes[count] = i
+                values[count] = median
+                count += 1
+            }
+        }
+    }
+    for (n in 0 until count) mean[indexes[n]] = values[n]
+}
+
+private fun medianOfFour(a: Float, b: Float, c: Float, d: Float): Float {
+    val v = floatArrayOf(a, b, c, d)
+    v.sort()
+    return 0.5f * (v[1] + v[2])
 }
 
 fun writeFloatSamples(output: OutputStream, samples: FloatArray) {

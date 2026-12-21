@@ -83,9 +83,11 @@ private const val SATURATION = 0.8f
 private val WIDE_PASSES = 2
 private val WIDE_FACTOR = 4
 private val CHROMA_FACTOR = 2
-private val CHROMA_PASSES = 2
-private val SKY_CHROMA_KEEP = 0.28f
+private val CHROMA_PASSES = 4
+private val SKY_CHROMA_KEEP = 0.12f
 private val SKY_EDGE = 3.5f
+private const val STAR_SUPPORT = 2.4f
+private const val STRONG_STAR = 10f
 private const val WHITE_SIGMAS = 60f
 private const val TONE_STEPS = 16f
 
@@ -148,7 +150,7 @@ fun astroGrade(
         grid.flatten(red, green, blue, luma, y0, y1, wbR, wbB)
     }
     val sigma = noiseSigma(luma, width, height)
-    val starBalance = starBalance(red, green, blue, luma, sigma, wbR, wbB)
+    val starBalance = starBalance(red, green, blue, luma, width, height, sigma, wbR, wbB)
     smoothing.blend(sigma, starBalance.first, starBalance.second)
     val sigmaUsed = max(smoothing.sigma, 0.25f)
     val gainR = smoothing.wbR
@@ -187,7 +189,8 @@ fun astroGrade(
             val end = y1 * width
             for (i in start until end) {
                 val soft = luma[i] * inverseSigma
-                val skyMix = (1f - (soft - skyEdge) * 0.25f).coerceIn(0f, 1f)
+                // After flatten the sky sits near 0. A star stays bright after the 3x3 blur; a colour spike does not.
+                val skyMix = skyMixFromStar(raw[i], luma[i], 0f, inverseSigma, skyEdge)
                 val sharp = raw[i] * inverseSigma
                 val signal = sharp + (soft - sharp) * skyMix
                 val tone = if (signal < 0f) {
@@ -214,7 +217,9 @@ fun astroGrade(
             for (x in 0 until width) {
                 val i = y * width + x
                 val soft = luma[i] * inverseSigma
-                val skyMix = (1f - (soft - skyEdge) / 4f).coerceIn(0f, 1f)
+                // Keep stars from the local peak, and treat smooth cloud as sky so colour speckles do not stay on it.
+                // A colour spike is a one-pixel peak, so the 3x3 blur is required before it counts as a star.
+                val skyMix = skyMixFromStar(raw[i], luma[i], wide[i], inverseSigma, skyEdge)
                 // Stars use the unblurred luma so their cores stay crisp; only the sky takes the 3x3 blur.
                 val sharp = raw[i] * inverseSigma + (soft - raw[i] * inverseSigma) * skyMix
                 val wideSignal = wide[i] * inverseSigma
@@ -256,6 +261,8 @@ private fun starBalance(
     green: FloatArray,
     blue: FloatArray,
     luma: FloatArray,
+    width: Int,
+    height: Int,
     sigma: Float,
     skyR: Float,
     skyB: Float,
@@ -265,21 +272,49 @@ private fun starBalance(
     var sumG = 0.0
     var sumB = 0.0
     var count = 0
-    var i = 0
-    while (i < luma.size) {
-        if (luma[i] > limit) {
-            sumR += red[i]
-            sumG += green[i]
-            sumB += blue[i]
-            count += 1
+    var y = 1
+    while (y < height - 1) {
+        var x = 1
+        while (x < width - 1) {
+            val i = y * width + x
+            val value = luma[i]
+            // Clouds can be bright and smooth. Only a local peak is treated as a star for colour balance.
+            if (value > limit &&
+                value >= luma[i - 1] && value >= luma[i + 1] &&
+                value >= luma[i - width] && value >= luma[i + width]
+            ) {
+                sumR += red[i]
+                sumG += green[i]
+                sumB += blue[i]
+                count += 1
+            }
+            x += 2
         }
-        i += 3
+        y += 2
     }
     if (count < 12 || sumR <= 0.0 || sumB <= 0.0 || sumG <= 0.0) return Pair(skyR, skyB)
     val starR = (sumG / sumR).toFloat().coerceIn(0.55f, 3f)
     val starB = (sumG / sumB).toFloat().coerceIn(0.55f, 3f)
-    val confidence = (count * 3 / 200f).coerceAtMost(1f)
+    val confidence = (count / 80f).coerceAtMost(1f)
     return Pair(skyR + (starR - skyR) * confidence, skyB + (starB - skyB) * confidence)
+}
+
+/**
+ * 1 on empty sky or a smooth cloud, 0 on a star core. Uses existing planes only.
+ * [support] is the 3x3 blur: a star still stands up there, a colour spike does not.
+ * A very bright peak is kept even if it is narrow, so a tight star core stays sharp.
+ */
+private fun skyMixFromStar(
+    raw: Float,
+    support: Float,
+    surround: Float,
+    inverseSigma: Float,
+    skyEdge: Float,
+): Float {
+    val peak = (raw - surround) * inverseSigma
+    val held = (support - surround) * inverseSigma
+    val star = if (peak > STRONG_STAR) peak else min(peak, held * STAR_SUPPORT)
+    return (1f - (star - 0.8f) / skyEdge).coerceIn(0f, 1f)
 }
 
 private fun channelByte(value: Float): Int = (value.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
@@ -640,10 +675,12 @@ fun gradeStarBalance(
     green: FloatArray,
     blue: FloatArray,
     luma: FloatArray,
+    width: Int,
+    height: Int,
     sigma: Float,
     skyR: Float,
     skyB: Float,
-): Pair<Float, Float> = starBalance(red, green, blue, luma, sigma, skyR, skyB)
+): Pair<Float, Float> = starBalance(red, green, blue, luma, width, height, sigma, skyR, skyB)
 
 fun crispTonePositive(): FloatArray = TONE_POSITIVE
 

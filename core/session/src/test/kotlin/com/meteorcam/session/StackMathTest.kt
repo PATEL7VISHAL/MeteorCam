@@ -3,6 +3,7 @@ package com.meteorcam.session
 import com.meteorcam.session.model.DarkRecord
 import com.meteorcam.session.stack.benchmarkField
 import com.meteorcam.session.stack.bayerChannel
+import com.meteorcam.session.stack.calmIsolatedBayerSpikes
 import com.meteorcam.session.stack.selectKth
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.RawFrameBuffer
@@ -31,6 +32,22 @@ class StackMathTest {
         assertEquals(2, bayerChannel(0, 0, "BGGR"))
         assertEquals(0, bayerChannel(1, 1, "BGGR"))
         assertEquals(0, bayerChannel(2, 2, "RGGB"))
+    }
+
+    @Test
+    fun isolatedBayerSpikeIsCalmedAndAStarCoreIsKept() {
+        val width = 16
+        val height = 16
+        val mean = FloatArray(width * height) { 10f }
+        mean[8 * width + 8] = 40f
+        mean[4 * width + 4] = 80f
+        mean[4 * width + 6] = 62f
+        mean[4 * width + 2] = 48f
+        mean[2 * width + 4] = 55f
+        mean[6 * width + 4] = 70f
+        calmIsolatedBayerSpikes(mean, width, height)
+        assertEquals(10f, mean[8 * width + 8], 0.01f)
+        assertEquals(80f, mean[4 * width + 4], 0.01f)
     }
 
     @Test
@@ -109,7 +126,7 @@ class StackMathTest {
 
     @Test
     fun aShortShutterStacksWithTranslationOnly() {
-        assertFalse(applyFieldRotation(500_000_000L))
+        assertTrue(applyFieldRotation(500_000_000L))
         assertTrue(applyFieldRotation(2_000_000_000L))
         val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40, 48 to 16))
         val second = field(64, 64, listOf(10 to 9, 26 to 9, 10 to 25, 42 to 41, 50 to 17))
@@ -120,6 +137,21 @@ class StackMathTest {
         assertEquals(2, added.shiftX)
         assertEquals(1, added.shiftY)
         assertTrue(stack.mean[8 * 64 + 8] > 100f)
+    }
+
+    @Test
+    fun aSlowSiderealDriftStaysAPointAcrossManyShortFrames() {
+        val origin = listOf(16f to 16f, 48f to 18f, 20f to 46f, 50f to 50f, 34f to 32f)
+        val stack = RunningStack(64, 64, applyRotation = false)
+        assertTrue(stack.add(blobField(64, 64, origin), dark = null, align = true).integrated)
+        for (frame in 1..24) {
+            val moved = origin.map { (x, y) -> x + frame * 0.25f to y + frame * 0.15f }
+            assertTrue(stack.add(blobField(64, 64, moved), dark = null, align = true).integrated)
+        }
+        val star = 16 * 64 + 16
+        val trailed = 22 * 64 + 22
+        assertTrue("star ${stack.mean[star]}", stack.mean[star] > 800f)
+        assertTrue("trail ${stack.mean[trailed]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trailed] + 400f)
     }
 
     @Test
@@ -236,6 +268,95 @@ class StackMathTest {
         assertTrue("corner $corner vs center $center", kotlin.math.abs(center - corner) < 14)
         assertTrue("star ${luma(star)}", luma(star) > 150)
         assertEquals(64f, blackLevelOf("BlackLevelPattern([64, 64, 64, 64])"), 0.1f)
+    }
+
+    @Test
+    fun astroGradeCalmsCloudColourSpecklesAndKeepsAStarSharp() {
+        val width = 192
+        val height = 144
+        val red = FloatArray(width * height)
+        val green = FloatArray(width * height)
+        val blue = FloatArray(width * height)
+        val random = java.util.Random(11)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val i = y * width + x
+                val cloud = if (x > 110 && y < 70) 28f else 0f
+                red[i] = 12f + cloud + random.nextGaussian().toFloat() * 2.4f
+                green[i] = 14f + cloud + random.nextGaussian().toFloat() * 2.4f
+                blue[i] = 11f + cloud + random.nextGaussian().toFloat() * 2.4f
+            }
+        }
+        val star = 100 * width + 40
+        red[star] += 420f
+        green[star] += 420f
+        blue[star] += 420f
+        val pixels = com.meteorcam.session.stack.astroGrade(red, green, blue, width, height)
+        fun luma(i: Int) = ((pixels[i] shr 16 and 0xFF) + (pixels[i] shr 8 and 0xFF) + (pixels[i] and 0xFF)) / 3
+        fun chroma(i: Int): Int {
+            val r = pixels[i] shr 16 and 0xFF
+            val g = pixels[i] shr 8 and 0xFF
+            val b = pixels[i] and 0xFF
+            return maxOf(r, g, b) - minOf(r, g, b)
+        }
+        var cloudChroma = 0
+        var cloudCount = 0
+        for (y in 8 until 60) {
+            for (x in 120 until 180) {
+                cloudChroma += chroma(y * width + x)
+                cloudCount += 1
+            }
+        }
+        val meanCloudChroma = cloudChroma / cloudCount
+        assertTrue("star ${luma(star)}", luma(star) > 150)
+        assertTrue("cloud chroma $meanCloudChroma", meanCloudChroma < 18)
+        assertTrue("star stayed a peak ${luma(star)} vs ${luma(star + 1)}", luma(star) > luma(star + 1) + 20)
+    }
+
+    @Test
+    fun astroGradeCalmsOnePixelColourSpikesAndKeepsAStarCore() {
+        val width = 192
+        val height = 144
+        val red = FloatArray(width * height)
+        val green = FloatArray(width * height)
+        val blue = FloatArray(width * height)
+        val random = java.util.Random(19)
+        for (i in red.indices) {
+            red[i] = 12f + random.nextGaussian().toFloat() * 1.2f
+            green[i] = 14f + random.nextGaussian().toFloat() * 1.2f
+            blue[i] = 11f + random.nextGaussian().toFloat() * 1.2f
+        }
+        val spike = 40 * width + 40
+        red[spike] += 28f
+        val star = 100 * width + 80
+        for (dy in -1..1) {
+            for (dx in -1..1) {
+                val i = (100 + dy) * width + (80 + dx)
+                red[i] += 380f
+                green[i] += 380f
+                blue[i] += 380f
+            }
+        }
+        val pixels = com.meteorcam.session.stack.astroGrade(red, green, blue, width, height)
+        fun luma(i: Int) = ((pixels[i] shr 16 and 0xFF) + (pixels[i] shr 8 and 0xFF) + (pixels[i] and 0xFF)) / 3
+        fun chroma(i: Int): Int {
+            val r = pixels[i] shr 16 and 0xFF
+            val g = pixels[i] shr 8 and 0xFF
+            val b = pixels[i] and 0xFF
+            return maxOf(r, g, b) - minOf(r, g, b)
+        }
+        var skyChroma = 0
+        var skyCount = 0
+        for (y in 8 until 30) {
+            for (x in 8 until 30) {
+                skyChroma += chroma(y * width + x)
+                skyCount += 1
+            }
+        }
+        val meanSkyChroma = skyChroma / skyCount
+        assertTrue("spike chroma ${chroma(spike)} vs sky $meanSkyChroma", chroma(spike) < meanSkyChroma + 10)
+        assertTrue("star ${luma(star)}", luma(star) > 150)
+        assertTrue("star stayed a peak ${luma(star)} vs ${luma(star + 3)}", luma(star) > luma(star + 3) + 20)
     }
 
     @Test

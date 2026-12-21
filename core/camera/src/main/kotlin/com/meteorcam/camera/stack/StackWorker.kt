@@ -9,6 +9,7 @@ import com.meteorcam.session.stack.RunningStack
 import com.meteorcam.session.stack.astroGrade
 import com.meteorcam.session.stack.parallelRows
 import com.meteorcam.session.stack.bayerChannel
+import com.meteorcam.session.stack.calmIsolatedBayerSpikes
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.storage.MeteorStore
 import java.nio.ByteOrder
@@ -511,6 +512,9 @@ private fun writeGradedPreview(
     val pattern = colorFilter ?: "RGGB"
     val outWidth = if (bin) width / 2 else width
     val outHeight = if (bin) height / 2 else height
+    // The float stack is already on disk. Isolated Bayer spikes become colour dots after demosaic,
+    // so the preview replaces them and leaves star cores alone.
+    calmIsolatedBayerSpikes(mean, width, height)
     // Grade first, then drop the colour planes and the mean before the bitmap copy.
     // Holding all of those at once is what overflowed the 512 MB heap on a 12 MP still.
     val pixels: IntArray

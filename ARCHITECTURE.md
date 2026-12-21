@@ -82,4 +82,4 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 
 ### Sky smoothing
 
-`astroGrade` blurs the luma (4× block average) and chroma (2× block average) planes on a downscaled copy and mixes it in only where no star signal is present (`skyMix`). Chroma in the sky is damped to 35%. Stars keep their sharp pixels and colour. Faint stars below about 3σ are softened as a trade-off.
+`astroGrade` blurs the luma (4× block average) and chroma (2× block average) planes on a downscaled copy and mixes it in only where no star signal is present (`skyMix`). A star has to stay bright after the 3×3 blur, so a one-pixel colour spike is treated as sky. Chroma in the sky is damped to 12%. Stars keep their sharp pixels and colour. Faint stars below about 3σ are softened as a trade-off. The still preview also replaces isolated Bayer spikes before demosaic. The saved float stack is unchanged.

@@ -90,15 +90,15 @@ Dark frames themselves are averaged with alignment off. There are no stars to ma
 
 Stars are local peaks on a 4×4 binned copy of the frame, after the dark is removed. Each peak is then refined to a centroid on the full-resolution samples, because a 4-pixel grid rounds away the 1 or 2 pixel drift of a short exposure. Extended blobs are dropped so a cloud knot does not become a star. The brightest 30 remaining peaks are kept.
 
-The first frame that has at least four of those peaks becomes the reference, placed at shift 0. Each later frame is matched against the **last frame that matched**, not against the first frame of the night. The shift found is only the motion since that frame. It is added to the shift already applied, and the new peaks become the reference. The running total stays in fractions of a pixel; each frame is placed at the nearest whole pixel. Rounding every small step would throw the drift away.
+The first frame that has at least four of those peaks becomes the reference, placed at shift 0. Each later frame is matched against that reference until the sky has moved by about a pixel. A 0.5 s step is often a fraction of a pixel, and matching every frame against the previous one can drop that drift and draw a trail across a long session. Once the measured shift is large enough, the new peaks become the reference. The running total stays in fractions of a pixel; each frame is placed at the nearest whole pixel. Rounding every small step would throw the drift away.
 
-That matters on a tripod. The sky both drifts and turns. A lock taken on the first frame and never updated eventually disagrees across the picture, and a long tail of real frames would be rejected. Updating the lock each time a frame matches follows that motion in small steps.
+That matters on a tripod. The sky both drifts and turns. A lock taken on the first frame and never updated eventually disagrees across the picture, and a long tail of real frames would be rejected. Updating the lock after a measured pixel of motion follows that drift without throwing away the short steps.
 
 A match is accepted when at least four peaks agree on one shift within 2.5 pixels, and that shift is within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap). Star detection itself does not need a rotation model: each peak is a local centroid.
 
-After the shift is known, a shutter of 2 s or longer also measures the small turn since the last lock. The turn is added up across the session. While that total would move a corner star by less than about 0.75 pixel, the frame is still placed with the fast whole-pixel shift. Past that, the frame is resampled with the accumulated turn so edge stars stay points. The resample reads only pixels of the same Bayer colour, two pixels apart, so the colour filter is not mixed. A meteor hold follows the predicted shift and the predicted turn.
+After the shift is known, the stack also measures the small turn since the last lock. The turn is added up across the session. While that total would move a corner star by less than about 0.75 pixel, the frame is still placed with the fast whole-pixel shift. Past that, the frame is resampled with the accumulated turn so edge stars stay points. The resample reads only pixels of the same Bayer colour, two pixels apart, so the colour filter is not mixed. A meteor hold follows the predicted shift and the predicted turn.
 
-A shutter shorter than 2 s, including 0.5 s, still subtracts the dark and still locks each frame to the last matched stars. The turn across that short exposure is small, so the frame is placed with the whole-pixel shift only. Skipping the full-frame resample keeps the stack on the next exposure and leaves stars as points.
+A shutter shorter than 2 s, including 0.5 s, still subtracts the dark and still locks the stars. A short session usually stays on the fast shift, because the sky has not turned far enough to need the resample. A longer 0.5 s session uses the same turn correction once the accumulated rotation would smear a corner star.
 
 ### Meteors, and what is left out
 
@@ -120,7 +120,7 @@ This does not lower the quality of frames that match. They are aligned the same 
 
 ### The still you see
 
-At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. The preview is graded at the sensor size so stars stay sharp. The mean is released after demosaic, and the colour planes are dropped before the bitmap is built, so that full-size grade can stay inside the heap. If it still does not fit, the mean is binned 2×2 and scaled back. The preview does not use the GPU path.
+At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. Before demosaic, isolated Bayer spikes are replaced with the same-colour neighbour median so a one-pixel leftover does not become a red or green dot. A star core has bright same-colour neighbours, so it is left alone. The preview is graded at the sensor size so stars stay sharp. Colour in the empty sky is blurred and damped more than star cores. A one-pixel colour spike is treated as sky, because a star still stands up after the 3×3 blur. The mean is released after demosaic, and the colour planes are dropped before the bitmap is built, so that full-size grade can stay inside the heap. If it still does not fit, the mean is binned 2×2 and scaled back. The preview does not use the GPU path.
 
 ## Timelapse
 
@@ -160,7 +160,7 @@ The stack and the video share one copy of each RAW frame and one master dark. Ea
 
 The video grader reuses one set of working buffers for the whole run, including the GPU context and a three-slot pixel ring. Allocating those planes again for every 0.5 s frame filled the heap, and then both the stack and the video lost frames. The GPU path writes flattened colour back into those same RGB planes, so it does not keep a second copy. Finished RAW copies are reused the same way, and only one spare copy is kept. The stack count is one unsigned short per pixel. The hot-pixel mask is packed to one bit per pixel and measured from the dark without a second full-size scratch frame. The queue length is shortened when the stack, the dark, the spare RAW, and the video buffers would not leave room. After the last frame, the GPU context, the video encoder, the video buffers, the master dark, and the stack’s working counts are released before the preview is graded. The preview workspace does not keep a pixel ring.
 
-The first frame primes those estimates and is also written to the video. A meteor can land on that first exposure.
+The first RAW after the sensor leaves the viewfinder is a settle frame. It is left out of the stack and the video. The next frame primes the noise and colour estimates and is not written to the video. Later frames are encoded.
 
 The phone benchmark times this same timelapse path: reused buffers, crisp grade, and the GPU when it is available. An older stored benchmark that still timed the CPU still grade will keep warning until the benchmark is run again.
 
