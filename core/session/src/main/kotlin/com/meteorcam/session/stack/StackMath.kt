@@ -11,6 +11,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Largest star drift accepted when registering one frame onto the stack. */
 const val MAX_ALIGNMENT_SHIFT_PX = 600
@@ -43,6 +44,21 @@ fun safeBufferFrames(requested: Int, rawBytes: Long, reservedBytes: Long, heapBy
 }
 
 fun rawSample(sample: Short): Int = sample.toInt() and 0xFFFF
+
+/** Master dark held as 16-bit fixed point with 4 fraction bits. Disk files stay float. */
+const val DARK_FRAC_SCALE = 16f
+
+fun packDark(values: FloatArray): ShortArray {
+    val packed = ShortArray(values.size)
+    for (i in values.indices) {
+        val scaled = kotlin.math.round(values[i] * DARK_FRAC_SCALE).toInt().coerceIn(0, 65535)
+        packed[i] = scaled.toShort()
+    }
+    return packed
+}
+
+fun darkSample(dark: ShortArray, index: Int): Float =
+    (dark[index].toInt() and 0xFFFF) / DARK_FRAC_SCALE
 
 /**
  * A covered dark sits near the sensor black level. A leak, an uncovered lens, or a lit room
@@ -187,7 +203,7 @@ class RunningStack(
     /** Frames kept or skipped after the star lock broke. */
     var heldFrames: Int = 0
         private set
-    private var hotFor: FloatArray? = null
+    private var hotFor: ShortArray? = null
     private var hot: HotMask? = null
     private var starBins: IntArray? = null
     private var starScratch: IntArray? = null
@@ -196,7 +212,7 @@ class RunningStack(
      * Pixels whose dark level stands out from their same-colour neighbours. Their dark estimate is never exact,
      * and once frames are shifted for star alignment the leftover turns into a streak, so they are left out of the mean.
      */
-    private fun hotPixels(dark: FloatArray): HotMask {
+    private fun hotPixels(dark: ShortArray): HotMask {
         val known = hot
         if (known != null && hotFor === dark) return known
         // The threshold only needs a sample of the dark. A full-size scratch copy is another 48 MB on this sensor.
@@ -241,19 +257,22 @@ class RunningStack(
         return next
     }
 
-    private fun darkExcess(dark: FloatArray, index: Int): Float {
+    private fun darkExcess(dark: ShortArray, index: Int): Float {
         val x = index % width
         val y = index / width
         if (x < 2 || y < 2 || x >= width - 2 || y >= height - 2) return 0f
-        return dark[index] - 0.25f * (dark[index - 2] + dark[index + 2] + dark[index - 2 * width] + dark[index + 2 * width])
+        return darkSample(dark, index) - 0.25f * (
+            darkSample(dark, index - 2) + darkSample(dark, index + 2) +
+                darkSample(dark, index - 2 * width) + darkSample(dark, index + 2 * width)
+            )
     }
 
     /** Builds the hot-pixel mask before the first frame so that cost is not paid while the camera is already running. */
-    fun prepare(dark: FloatArray?) {
+    fun prepare(dark: ShortArray?) {
         if (dark != null && dark.size == width * height) hotPixels(dark)
     }
 
-    fun add(samples: ShortArray, dark: FloatArray?, align: Boolean): AddResult {
+    fun add(samples: ShortArray, dark: ShortArray?, align: Boolean): AddResult {
         val pixels = width * height
         if (samples.size != pixels) {
             return AddResult(false, 0, 0, "Frame size does not match the stack.")
@@ -345,7 +364,7 @@ class RunningStack(
      * Translation stays the fast path while the sky has turned too little to move a corner star by a pixel.
      * Past that, the frame is resampled with the accumulated rotation so edge stars stay points.
      */
-    private fun accumulateAligned(samples: ShortArray, dark: FloatArray?, shiftX: Float, shiftY: Float, angle: Float) {
+    private fun accumulateAligned(samples: ShortArray, dark: ShortArray?, shiftX: Float, shiftY: Float, angle: Float) {
         val radius = hypot(width / 2f, height / 2f)
         if (abs(angle) * radius < 0.75f) {
             accumulate(samples, dark, kotlin.math.round(shiftX).toInt(), kotlin.math.round(shiftY).toInt())
@@ -355,7 +374,7 @@ class RunningStack(
     }
 
     /** Rows are independent, so they are split across threads. Each pixel is written by exactly one row. */
-    private fun accumulate(samples: ShortArray, dark: FloatArray?, dx: Int, dy: Int) {
+    private fun accumulate(samples: ShortArray, dark: ShortArray?, dx: Int, dy: Int) {
         val xStart = max(0, -dx)
         val xEnd = minOf(width, width - dx)
         if (xStart >= xEnd) return
@@ -379,7 +398,7 @@ class RunningStack(
                         val source = sourceRow + x
                         if (skip!![source]) continue
                         val destination = destinationRow + x
-                        val value = rawSample(samples[source]).toFloat() - dark[source]
+                        val value = rawSample(samples[source]).toFloat() - darkSample(dark, source)
                         val next = bump(destination)
                         val previous = mean[destination]
                         mean[destination] = previous + (value - previous) / next.toFloat()
@@ -410,7 +429,7 @@ class RunningStack(
     }
 
     /** Bilinear sample of the current frame, mapped back by the accumulated sky rotation and shift. */
-    private fun accumulateRotated(samples: ShortArray, dark: FloatArray?, shiftX: Float, shiftY: Float, angle: Float) {
+    private fun accumulateRotated(samples: ShortArray, dark: ShortArray?, shiftX: Float, shiftY: Float, angle: Float) {
         val skip = if (dark != null) hotPixels(dark) else null
         val cx = (width - 1) * 0.5f
         val cy = (height - 1) * 0.5f
@@ -449,8 +468,8 @@ class RunningStack(
                         top = v00 * (1f - tx) + v10 * tx
                         bottom = v01 * (1f - tx) + v11 * tx
                     } else {
-                        top = (v00 - dark[i00]) * (1f - tx) + (v10 - dark[i10]) * tx
-                        bottom = (v01 - dark[i01]) * (1f - tx) + (v11 - dark[i11]) * tx
+                        top = (v00 - darkSample(dark, i00)) * (1f - tx) + (v10 - darkSample(dark, i10)) * tx
+                        bottom = (v01 - darkSample(dark, i01)) * (1f - tx) + (v11 - darkSample(dark, i11)) * tx
                     }
                     val destination = destinationRow + x
                     val value = top * (1f - ty) + bottom * ty
@@ -464,7 +483,7 @@ class RunningStack(
 
     private fun sampleFrame(
         samples: ShortArray,
-        dark: FloatArray?,
+        dark: ShortArray?,
         skip: HotMask?,
         sourceX: Float,
         sourceY: Float,
@@ -484,7 +503,7 @@ class RunningStack(
         if (skip != null && (skip[i00] || skip[i10] || skip[i01] || skip[i11])) return null
         fun value(index: Int): Float {
             val light = rawSample(samples[index]).toFloat()
-            return if (dark == null) light else light - dark[index]
+            return if (dark == null) light else light - darkSample(dark, index)
         }
         val top = value(i00) * (1f - tx) + value(i10) * tx
         val bottom = value(i01) * (1f - tx) + value(i11) * tx
@@ -517,7 +536,7 @@ fun detectStars(
     width: Int,
     height: Int,
     bin: Int = 4,
-    dark: FloatArray? = null,
+    dark: ShortArray? = null,
     binsOut: IntArray? = null,
     scratchOut: IntArray? = null,
 ): List<Star> {
@@ -544,7 +563,7 @@ fun detectStars(
                         val light = if (darkSamples == null) {
                             rawSample(samples[index])
                         } else {
-                            rawSample(samples[index]) - darkSamples[index].toInt()
+                            rawSample(samples[index]) - darkSample(darkSamples, index).toInt()
                         }
                         if (light > 0) sum += light
                         x += 1
@@ -608,7 +627,7 @@ private fun refineStar(
     coarseX: Int,
     coarseY: Int,
     score: Int,
-    dark: FloatArray?,
+    dark: ShortArray?,
 ): Star? {
     val radius = 6
     if (coarseX < radius || coarseY < radius || coarseX >= width - radius || coarseY >= height - radius) {
@@ -673,9 +692,9 @@ private fun refineStar(
     return Star(cx, cy, score)
 }
 
-private fun lightAt(samples: ShortArray, dark: FloatArray?, index: Int): Float {
+private fun lightAt(samples: ShortArray, dark: ShortArray?, index: Int): Float {
     val light = rawSample(samples[index]).toFloat()
-    return if (dark != null && index < dark.size) light - dark[index] else light
+    return if (dark != null && index < dark.size) light - darkSample(dark, index) else light
 }
 
 /** Value at index [k] after an ascending sort. The array is reordered. */
@@ -935,12 +954,86 @@ fun bayerChannel(x: Int, y: Int, pattern: String): Int {
 }
 
 /**
- * Replaces isolated Bayer spikes with the same-colour neighbour median.
- * A star core has bright same-colour neighbours, so it is left alone. Used only for the preview;
- * the saved float stack stays unchanged.
+ * Compact peaks on the stacked mean. Used only to keep the preview spike calm off star cores.
+ * The live stack already has its own star list; this runs once, after capture.
  */
-fun calmIsolatedBayerSpikes(mean: FloatArray, width: Int, height: Int, limit: Float = 6f) {
+fun detectStarsOnMean(mean: FloatArray, width: Int, height: Int, bin: Int = 4): List<Star> {
+    val binsWide = width / bin
+    val binsHigh = height / bin
+    if (binsWide < 3 || binsHigh < 3 || mean.size < width * height) return emptyList()
+    val bins = IntArray(binsWide * binsHigh)
+    val usedWidth = binsWide * bin
+    for (binY in 0 until binsHigh) {
+        for (y in binY * bin until binY * bin + bin) {
+            val row = y * width
+            val binRow = binY * binsWide
+            var x = 0
+            var binX = 0
+            while (x < usedWidth) {
+                var sum = 0
+                val end = x + bin
+                while (x < end) {
+                    val light = mean[row + x]
+                    if (light > 0f) sum += light.toInt()
+                    x += 1
+                }
+                bins[binRow + binX] += sum
+                binX += 1
+            }
+        }
+    }
+    var brightestBin = 0
+    for (value in bins) if (value > brightestBin) brightestBin = value
+    val scratch = bins.copyOf()
+    val medianBin = selectKth(scratch, bins.size / 2)
+    System.arraycopy(bins, 0, scratch, 0, bins.size)
+    val upper = selectKth(scratch, bins.size * 9 / 10)
+    val noise = (upper - medianBin).coerceAtLeast(1)
+    if (brightestBin < medianBin + noise * 8) return emptyList()
+    val threshold = medianBin + noise * 6.0
+    val peaks = ArrayList<Star>()
+    for (binY in 1 until binsHigh - 1) {
+        val row = binY * binsWide
+        for (binX in 1 until binsWide - 1) {
+            val value = bins[row + binX]
+            if (value < threshold) continue
+            var brightest = true
+            for (offsetY in -1..1) {
+                val neighborRow = row + offsetY * binsWide
+                for (offsetX in -1..1) {
+                    if (offsetX == 0 && offsetY == 0) continue
+                    if (bins[neighborRow + binX + offsetX] > value) {
+                        brightest = false
+                        break
+                    }
+                }
+                if (!brightest) break
+            }
+            if (brightest) {
+                peaks += Star((binX * bin + bin / 2).toFloat(), (binY * bin + bin / 2).toFloat(), value)
+            }
+        }
+    }
+    return peaks.sortedByDescending { it.score }.take(30)
+}
+
+/**
+ * Replaces isolated Bayer spikes with the same-colour neighbour median.
+ * The limit grows with local brightness, because noise grows with the signal.
+ * A star core has bright same-colour neighbours, so it is left alone. Detected star
+ * areas are skipped as extra protection. Used only for the preview; the saved float
+ * stack stays unchanged.
+ */
+fun calmIsolatedBayerSpikes(
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    floor: Float = 6f,
+    stars: List<Star> = emptyList(),
+    starRadius: Float = 8f,
+) {
     if (width < 6 || height < 6 || mean.size < width * height) return
+    val radius2 = starRadius * starRadius
     var capacity = 4096
     var indexes = IntArray(capacity)
     var values = FloatArray(capacity)
@@ -948,14 +1041,16 @@ fun calmIsolatedBayerSpikes(mean: FloatArray, width: Int, height: Int, limit: Fl
     for (y in 2 until height - 2) {
         val row = y * width
         for (x in 2 until width - 2) {
+            if (nearStar(x, y, stars, radius2)) continue
             val i = row + x
             val n1 = mean[i - 2]
             val n2 = mean[i + 2]
             val n3 = mean[i - 2 * width]
             val n4 = mean[i + 2 * width]
+            val median = medianOfFour(n1, n2, n3, n4)
+            val limit = spikeLimit(median, floor)
             val spread = maxOf(n1, n2, n3, n4) - minOf(n1, n2, n3, n4)
             if (spread >= limit) continue
-            val median = medianOfFour(n1, n2, n3, n4)
             val value = mean[i]
             if (value > median + limit || value < median - limit) {
                 if (count == capacity) {
@@ -970,6 +1065,20 @@ fun calmIsolatedBayerSpikes(mean: FloatArray, width: Int, height: Int, limit: Fl
         }
     }
     for (n in 0 until count) mean[indexes[n]] = values[n]
+}
+
+internal fun spikeLimit(median: Float, floor: Float = 6f): Float {
+    val local = max(median, 0f)
+    return max(floor, 1.8f * sqrt(local + 4f) + 2f)
+}
+
+private fun nearStar(x: Int, y: Int, stars: List<Star>, radius2: Float): Boolean {
+    for (star in stars) {
+        val dx = x - star.x
+        val dy = y - star.y
+        if (dx * dx + dy * dy <= radius2) return true
+    }
+    return false
 }
 
 private fun medianOfFour(a: Float, b: Float, c: Float, d: Float): Float {

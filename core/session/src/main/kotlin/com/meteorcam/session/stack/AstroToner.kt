@@ -170,9 +170,8 @@ fun astroGrade(
         for (i in 0 until size) sky[i] = min(luma[i], wideCeiling)
         // The still can take a wider sky blur. Colour is blurred more than brightness.
         blurScaled(sky, width, height, WIDE_FACTOR, WIDE_PASSES, scratch, reuse)
-        for (plane in planes) {
-            blurScaled(plane, width, height, CHROMA_FACTOR, CHROMA_PASSES, scratch, reuse)
-        }
+        // Colour noise lives in red-green and blue-green. Blur those in empty sky and keep star colour.
+        blurSkyColourDifferences(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE, reuse)
         sky
     }
 
@@ -543,6 +542,172 @@ private class BackgroundGrid(
             }
         }
     }
+}
+
+/**
+ * Blurs red-green and blue-green on a half-size copy, then writes the smooth colour back only in empty sky.
+ * Brightness stays on the original luma, so star cores keep their colour and sharpness.
+ * Uses the two half-size scratch planes already held by the grade workspace.
+ */
+private fun blurSkyColourDifferences(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    luma: FloatArray,
+    raw: FloatArray,
+    wide: FloatArray,
+    width: Int,
+    height: Int,
+    sigma: Float,
+    skyEdge: Float,
+    workspace: AstroGradeWorkspace?,
+) {
+    val factor = CHROMA_FACTOR
+    val sw = (width + factor - 1) / factor
+    val sh = (height + factor - 1) / factor
+    if (sw < 3 || sh < 3) return
+    val needed = sw * sh
+    val rgSmall = workspace?.blurSmall?.takeIf { it.size >= needed } ?: FloatArray(needed)
+    val bgSmall = workspace?.blurScratch?.takeIf { it.size >= needed } ?: FloatArray(needed)
+    parallelRows(sh) { y0, y1 ->
+        for (sy in y0 until y1) {
+            val yStart = sy * factor
+            val yEnd = min(height, yStart + factor)
+            for (sx in 0 until sw) {
+                val xStart = sx * factor
+                val xEnd = min(width, xStart + factor)
+                var rg = 0f
+                var bg = 0f
+                var n = 0
+                for (y in yStart until yEnd) {
+                    val row = y * width
+                    for (x in xStart until xEnd) {
+                        val i = row + x
+                        rg += red[i] - green[i]
+                        bg += blue[i] - green[i]
+                        n += 1
+                    }
+                }
+                val index = sy * sw + sx
+                rgSmall[index] = rg / n
+                bgSmall[index] = bg / n
+            }
+        }
+    }
+    val smallScratch = FloatArray(needed)
+    repeat(CHROMA_PASSES) { boxBlur(rgSmall, smallScratch, sw, sh) }
+    repeat(CHROMA_PASSES) { boxBlur(bgSmall, smallScratch, sw, sh) }
+    val inverse = 1f / factor
+    val inverseSigma = 1f / max(sigma, 0.25f)
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            val fy = ((y + 0.5f) * inverse - 0.5f).coerceIn(0f, (sh - 1).toFloat())
+            val y0i = fy.toInt()
+            val y1i = min(sh - 1, y0i + 1)
+            val ty = fy - y0i
+            val row = y * width
+            for (x in 0 until width) {
+                val i = row + x
+                val peak = (raw[i] - wide[i]) * inverseSigma
+                val held = (luma[i] - wide[i]) * inverseSigma
+                // A one-pixel colour spike is bright raw, but weak after the 3x3 blur. Treat it as sky.
+                val isolatedSpike = peak > 2.5f && held < peak * 0.45f
+                val skyMix = if (isolatedSpike) 1f else skyMixFromStar(raw[i], luma[i], wide[i], inverseSigma, skyEdge)
+                if (skyMix <= 0f) continue
+                val fx = ((x + 0.5f) * inverse - 0.5f).coerceIn(0f, (sw - 1).toFloat())
+                val x0i = fx.toInt()
+                val x1i = min(sw - 1, x0i + 1)
+                val tx = fx - x0i
+                val rg = bilerp(rgSmall, sw, x0i, x1i, y0i, y1i, tx, ty)
+                val bg = bilerp(bgSmall, sw, x0i, x1i, y0i, y1i, tx, ty)
+                val yLuma = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
+                val gBlur = yLuma - 0.25f * rg - 0.25f * bg
+                val rBlur = gBlur + rg
+                val bBlur = gBlur + bg
+                red[i] += (rBlur - red[i]) * skyMix
+                green[i] += (gBlur - green[i]) * skyMix
+                blue[i] += (bBlur - blue[i]) * skyMix
+            }
+        }
+    }
+    // Colour blur keeps the original brightness, so a one-pixel spike can stay bright.
+    // Replace those isolated spikes with the neighbour colour. Star cores keep their support.
+    calmIsolatedColourSpikes(red, green, blue, luma, raw, wide, width, height, inverseSigma)
+}
+
+private fun calmIsolatedColourSpikes(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    luma: FloatArray,
+    raw: FloatArray,
+    wide: FloatArray,
+    width: Int,
+    height: Int,
+    inverseSigma: Float,
+) {
+    if (width < 3 || height < 3) return
+    var capacity = 1024
+    var indexes = IntArray(capacity)
+    var reds = FloatArray(capacity)
+    var greens = FloatArray(capacity)
+    var blues = FloatArray(capacity)
+    var count = 0
+    for (y in 1 until height - 1) {
+        for (x in 1 until width - 1) {
+            val i = y * width + x
+            val peak = (raw[i] - wide[i]) * inverseSigma
+            val held = (luma[i] - wide[i]) * inverseSigma
+            if (peak <= 2.5f || held >= peak * 0.45f) continue
+            var r = 0f
+            var g = 0f
+            var b = 0f
+            var n = 0
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val j = (y + dy) * width + (x + dx)
+                    r += red[j]
+                    g += green[j]
+                    b += blue[j]
+                    n += 1
+                }
+            }
+            if (count == capacity) {
+                capacity *= 2
+                indexes = indexes.copyOf(capacity)
+                reds = reds.copyOf(capacity)
+                greens = greens.copyOf(capacity)
+                blues = blues.copyOf(capacity)
+            }
+            indexes[count] = i
+            reds[count] = r / n
+            greens[count] = g / n
+            blues[count] = b / n
+            count += 1
+        }
+    }
+    for (n in 0 until count) {
+        val i = indexes[n]
+        red[i] = reds[n]
+        green[i] = greens[n]
+        blue[i] = blues[n]
+    }
+}
+
+private fun bilerp(
+    plane: FloatArray,
+    width: Int,
+    x0: Int,
+    x1: Int,
+    y0: Int,
+    y1: Int,
+    tx: Float,
+    ty: Float,
+): Float {
+    val top = plane[y0 * width + x0] * (1f - tx) + plane[y0 * width + x1] * tx
+    val bottom = plane[y1 * width + x0] * (1f - tx) + plane[y1 * width + x1] * tx
+    return top * (1f - ty) + bottom * ty
 }
 
 /**

@@ -4,6 +4,8 @@ import com.meteorcam.session.model.DarkRecord
 import com.meteorcam.session.stack.benchmarkField
 import com.meteorcam.session.stack.bayerChannel
 import com.meteorcam.session.stack.calmIsolatedBayerSpikes
+import com.meteorcam.session.stack.darkSample
+import com.meteorcam.session.stack.packDark
 import com.meteorcam.session.stack.selectKth
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.RawFrameBuffer
@@ -51,6 +53,45 @@ class StackMathTest {
     }
 
     @Test
+    fun brightSkyKeepsAModestJumpThatDarkSkyWouldCalm() {
+        val width = 16
+        val height = 16
+        val darkSky = FloatArray(width * height) { 8f }
+        darkSky[8 * width + 8] = 22f
+        calmIsolatedBayerSpikes(darkSky, width, height)
+        assertEquals(8f, darkSky[8 * width + 8], 0.01f)
+
+        val brightSky = FloatArray(width * height) { 80f }
+        brightSky[8 * width + 8] = 94f
+        calmIsolatedBayerSpikes(brightSky, width, height)
+        assertEquals(94f, brightSky[8 * width + 8], 0.01f)
+    }
+
+    @Test
+    fun starPositionSkipLeavesASpikeOnADetectedStar() {
+        val width = 16
+        val height = 16
+        val mean = FloatArray(width * height) { 10f }
+        mean[8 * width + 8] = 40f
+        calmIsolatedBayerSpikes(
+            mean,
+            width,
+            height,
+            stars = listOf(Star(8f, 8f, 40)),
+        )
+        assertEquals(40f, mean[8 * width + 8], 0.01f)
+    }
+
+    @Test
+    fun packedDarkKeepsSixteenthCountPrecision() {
+        val packed = packDark(floatArrayOf(64.0f, 64.04f, 64.06f, 1023f))
+        assertEquals(64.0f, darkSample(packed, 0), 0.001f)
+        assertEquals(64.0625f, darkSample(packed, 1), 0.001f)
+        assertEquals(64.0625f, darkSample(packed, 2), 0.001f)
+        assertEquals(1023f, darkSample(packed, 3), 0.001f)
+    }
+
+    @Test
     fun unsignedSampleAboveTheSignedShortRangeStaysPositive() {
         val stack = RunningStack(1, 1)
         assertTrue(stack.add(shortArrayOf(-1), dark = null, align = false).integrated)
@@ -60,7 +101,7 @@ class StackMathTest {
     @Test
     fun runningMeanSubtractsTheDarkAndKeepsTheSignedResult() {
         val stack = RunningStack(2, 2)
-        val dark = floatArrayOf(40f, 40f, 40f, 40f)
+        val dark = packDark(floatArrayOf(40f, 40f, 40f, 40f))
         repeat(3) {
             val added = stack.add(shortArrayOf(100, 100, 10, 100), dark, align = false)
             assertTrue(added.integrated)
@@ -75,8 +116,9 @@ class StackMathTest {
     fun aHotDarkPixelIsLeftOutOfTheMean() {
         val width = 8
         val height = 8
-        val dark = FloatArray(width * height) { 10f }
-        dark[3 * width + 3] = 80f
+        val darkFloat = FloatArray(width * height) { 10f }
+        darkFloat[3 * width + 3] = 80f
+        val dark = packDark(darkFloat)
         val frame = ShortArray(width * height) { 20 }
         frame[3 * width + 3] = 200
         val stack = RunningStack(width, height)

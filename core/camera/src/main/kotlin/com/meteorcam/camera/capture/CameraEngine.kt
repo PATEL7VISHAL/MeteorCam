@@ -63,6 +63,7 @@ import com.meteorcam.session.report.BenchmarkReportText
 import com.meteorcam.session.stack.safeBufferFrames
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.darkLooksCovered
+import com.meteorcam.session.stack.packDark
 import com.meteorcam.session.stack.measureDarkQuality
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.stack.cropFloats
@@ -322,7 +323,7 @@ class CameraEngine(
                 )
             }
             val darkRecord = darkMatch?.record
-            val loadedDark = darkMatch?.let { match ->
+            var loadedDark = darkMatch?.let { match ->
                 val matchCrop = match.crop
                 val full = if (matchCrop != null) raw.width * raw.height else outWidth * outHeight
                 val data = store.readFloatFile(
@@ -333,7 +334,10 @@ class CameraEngine(
             }
             val blackLevel = blackLevelOf(camera.blackLevelPattern)
             val darkCovered = loadedDark != null && darkLooksCovered(loadedDark, blackLevel)
-            val darkSamples = loadedDark?.takeIf { darkCovered }
+            val darkFileMissing = darkMatch != null && loadedDark == null
+            // Keep the master dark in 16-bit fixed point while capturing. The library file stays float.
+            val darkSamples = if (darkCovered) loadedDark?.let { packDark(it) } else null
+            loadedDark = null
             val calibrationNote = when {
                 plan.integrateAsDark ->
                     if (plan.warmupFrames > 0) {
@@ -351,7 +355,7 @@ class CameraEngine(
                     "Astro stacking is off. One JPEG is saved and a dark is not used."
                 darkRecord == null ->
                     "No master dark matches this lens, size, ISO, and exposure. The stack is not dark-subtracted."
-                loadedDark == null ->
+                darkFileMissing ->
                     "Master dark ${darkRecord.id} matched, but the file could not be read. The stack is not dark-subtracted."
                 !darkCovered ->
                     "Master dark ${darkRecord.id} matches, but it is brighter than a covered lens, so it was not subtracted. Cover the lens fully and capture the dark again."
@@ -434,7 +438,7 @@ class CameraEngine(
             var reservedBytes = 64L * 1024L * 1024L
             // Mean is float. The per-pixel count is a short.
             if (useStack) reservedBytes += pixels * 6L
-            if (darkSamples != null) reservedBytes += pixels * 4L
+            if (darkSamples != null) reservedBytes += pixels * 2L
             if (useStack && darkSamples != null) reservedBytes += pixels / 8L
             if (useStack) {
                 val bins = (outWidth / 4).toLong() * (outHeight / 4).toLong()

@@ -10,6 +10,8 @@ import com.meteorcam.session.stack.astroGrade
 import com.meteorcam.session.stack.parallelRows
 import com.meteorcam.session.stack.bayerChannel
 import com.meteorcam.session.stack.calmIsolatedBayerSpikes
+import com.meteorcam.session.stack.darkSample
+import com.meteorcam.session.stack.detectStarsOnMean
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.storage.MeteorStore
 import java.nio.ByteOrder
@@ -19,7 +21,7 @@ internal class StackWorker(
     val width: Int,
     val height: Int,
     capacity: Int,
-    private var dark: FloatArray?,
+    private var dark: ShortArray?,
     private val align: Boolean,
     maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     applyRotation: Boolean = true,
@@ -244,7 +246,7 @@ internal fun binnedFramePixels(
     colorFilter: String?,
     orientationDegrees: Int,
     blackLevel: Float = 0f,
-    dark: FloatArray? = null,
+    dark: ShortArray? = null,
     levelScale: Float = 1f,
     smoothing: AstroSmoothing = AstroSmoothing(),
     temporal: com.meteorcam.session.stack.TemporalMean? = null,
@@ -425,9 +427,9 @@ private fun phaseOf(pattern: String) = intArrayOf(
     bayerChannel(1, 1, pattern),
 )
 
-private fun sample(samples: ShortArray, index: Int, blackLevel: Float, dark: FloatArray?, levelScale: Float): Float {
+private fun sample(samples: ShortArray, index: Int, blackLevel: Float, dark: ShortArray?, levelScale: Float): Float {
     val raw = samples[index].toInt() and 0xFFFF
-    val bias = if (dark != null) dark[index] else blackLevel
+    val bias = if (dark != null) darkSample(dark, index) else blackLevel
     val value = raw - bias
     return if (value <= 0f) 0f else value * levelScale
 }
@@ -533,7 +535,7 @@ private fun writeGradedPreview(
     val outHeight = if (bin) height / 2 else height
     // The float stack is already on disk. Isolated Bayer spikes become colour dots after demosaic,
     // so the preview replaces them and leaves star cores alone.
-    calmIsolatedBayerSpikes(mean, width, height)
+    calmIsolatedBayerSpikes(mean, width, height, stars = detectStarsOnMean(mean, width, height))
     // Grade first, then drop the colour planes and the mean before the bitmap copy.
     // Holding all of those at once is what overflowed the 512 MB heap on a 12 MP still.
     val pixels: IntArray
