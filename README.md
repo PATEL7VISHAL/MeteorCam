@@ -167,4 +167,10 @@ On a first launch the shutter starts at 0.5 s, ISO 400, and infinity focus. Time
 
 How capture, stacking, and the hybrid CPU stack / GPU timelapse path work is in [docs/PROCESSING.md](docs/PROCESSING.md). `ARCHITECTURE.md` is the older module note.
 
-The project source is under the MIT license. See `LICENSE`. The Android libraries it builds with keep their own licenses.
+## License
+
+MeteorCam is licensed under the **GNU General Public License v3.0 only (GPL-3.0-only)**.
+
+See [LICENSE](LICENSE) for the full license text and [NOTICE](NOTICE) for project copyright and third-party dependency information.
+
+Third-party libraries and dependencies retain their respective original licenses and copyright notices. Their licenses are not replaced by MeteorCam's license.

@@ -1,0 +1,26 @@
+# MeteorCam — Copyright and Third-party Notices
+
+## Project License
+
+MeteorCam  
+Copyright (C) 2026 Vishal Patel
+
+This program is distributed under the GNU General Public License, version 3 only (GPL-3.0-only).
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+## Third-party dependencies
+
+MeteorCam is licensed under GPL-3.0-only. Third-party libraries, tools, assets, and other dependencies retain their respective original licenses and copyright notices. This project license notice does not relicense those components.
+
+The project uses Android and Kotlin ecosystem components, including AndroidX, Jetpack Compose, Kotlin, kotlinx.coroutines, and kotlinx.serialization. Components distributed under the Apache License, Version 2.0, retain that license. Apache-2.0 is compatible with GPL-3.0-only when the applicable license conditions are met.
+
+Do not assume that every direct or transitive dependency has the same license. Consult each dependency's own license and the project's dependency/license report for the exact terms applicable to each component.
+
+JUnit and other test dependencies are used for testing. They are not intended to be packaged in the shipped application; verify the release runtime dependency graph and APK contents when preparing a release.
+
+For third-party license texts and notices, refer to the respective upstream projects and the dependency metadata distributed with those components.
