@@ -5,5 +5,8 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M12,2 L13.2,8.2 L19,6.5 L14.6,11 L20,14 L13.5,13.8 L14,21 L12,15.2 L10,21 L10.5,13.8 L4,14 L9.4,11 L5,6.5 L10.8,8.2 Z" />
+        android:pathData="M 7.155 6.794 L 12.333 10.747 L 13.176 7.817 L 13.528 10.999 L 17.115 8.598 L 13.893 12.265 L 14.919 14.566 L 12.454 13.557 L 7.459 15.403 L 11.183 12.672 L 7.272 11.915 L 11.133 11.739 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 15.570 11.434 L 14.678 12.241 L 15.591 15.236 L 12.514 14.266 L 11.210 14.753 L 16.640 16.421 Z" />
 </vector>
