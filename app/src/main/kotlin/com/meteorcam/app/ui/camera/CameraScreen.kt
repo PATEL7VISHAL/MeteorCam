@@ -710,7 +710,11 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 Text(stackLine, style = MaterialTheme.typography.bodySmall)
                 Text(
                     if (!settings.astroEnabled || (!settings.stackingEnabled && !settings.timelapseEnabled)) {
-                        "Astro is off, so this shutter saves one JPEG."
+                        if (settings.keepAllRaw) {
+                            "Astro is off. This shutter saves one JPEG and one RAW."
+                        } else {
+                            "Astro is off, so this shutter saves one JPEG."
+                        }
                     } else if (!settings.stackingEnabled) {
                         "Stacking is off. This run is a timelapse only."
                     } else if (matchedDark != null) {
@@ -814,9 +818,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Keep every RAW")
                     Switch(
-                        checked = settings.keepAllRaw && settings.astroEnabled && settings.stackingEnabled,
+                        checked = settings.keepAllRaw,
                         onCheckedChange = { checked -> coordinator.updateSettings { it.copy(keepAllRaw = checked) } },
-                        enabled = !capturing && settings.astroEnabled && settings.stackingEnabled,
+                        enabled = !capturing,
                     )
                 }
                 Text("Processing buffer", style = MaterialTheme.typography.labelLarge)

@@ -296,7 +296,10 @@ class CameraEngine(
             )
             val dir = sessionDir
             val outputs = openCaptureSession(opened, camera, plan, raw)
+            val peekStill = !plan.stackingEnabled && !plan.timelapseEnabled && !plan.integrateAsDark
+            // A single peek frame stays on one-shot capture so the camera JPEG can arrive with the RAW.
             val streamRaw = !jpegIsFrame &&
+                !peekStill &&
                 rawSurface != null &&
                 plan.exposureMode == ExposureMode.MANUAL &&
                 plan.exposureTimeNs != null &&
@@ -484,8 +487,10 @@ class CameraEngine(
                 sessionOutputs = outputs.description,
                 notes = listOf(
                     when {
-                        plan.keepAllRaw ->
+                        plan.keepAllRaw && useStack ->
                             "Keep every RAW is on. Each DNG is written, then the frame is also added to the running stack."
+                        plan.keepAllRaw ->
+                            "Keep every RAW is on. Each DNG is written to the session and copied to the gallery raw folder."
                         !useStack && !plan.timelapseEnabled ->
                             "Astro stacking is off. The camera JPEG is saved and the frame is not stacked."
                         !useStack ->
@@ -1413,6 +1418,13 @@ class CameraEngine(
                     }
                     dngBytes = java.nio.file.Files.size(dngPath)
                     dngRelative = "${SessionLayout.RAW_DIR}/${rawFileName(sequence)}"
+                    val galleryName = "${sessionDir.fileName}_${rawFileName(sequence)}"
+                    val published = GalleryStore(context).publishRaw(
+                        plan.galleryRelativePath,
+                        galleryName,
+                        dngPath.toFile(),
+                    )
+                    if (published == null) notes += "The gallery RAW copy was not saved."
                 }
             } finally {
                 if (!primaryJpeg) image.close()
@@ -1726,7 +1738,7 @@ class CameraEngine(
         closeReaders()
         jpegIsFrame = false
         val previewSize = camera.selectedPreview
-        val singleStill = plan.saveJpeg && !plan.stackingEnabled && !plan.integrateAsDark && !plan.timelapseEnabled
+        val singleStill = plan.saveJpeg && !plan.stackingEnabled && !plan.integrateAsDark && !plan.timelapseEnabled && !plan.keepAllRaw
         if (plan.saveJpeg) {
             val jpeg = com.meteorcam.session.analysis.chooseLargest(camera.jpegSizes)
             if (jpeg != null) {

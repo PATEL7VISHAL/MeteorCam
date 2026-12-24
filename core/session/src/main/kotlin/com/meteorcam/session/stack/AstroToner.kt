@@ -172,6 +172,7 @@ fun astroGrade(
         blurScaled(sky, width, height, WIDE_FACTOR, WIDE_PASSES, scratch, reuse)
         // Colour noise lives in red-green and blue-green. Blur those in empty sky and keep star colour.
         blurSkyColourDifferences(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE, reuse)
+        calmSkyChroma3x3(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE)
         sky
     }
 
@@ -503,7 +504,9 @@ private class BackgroundGrid(
                             y += stepY
                         }
                         java.util.Arrays.sort(gather, 0, count)
-                        values[channel][row * columns + column] = gather[(count * 0.4f).toInt().coerceIn(0, count - 1)]
+                        // Stars sit in the bright tail. The background is the median of the dimmer samples.
+                        val kept = (count * 0.70f).toInt().coerceIn(1, count)
+                        values[channel][row * columns + column] = gather[kept / 2]
                     }
                 }
                 smoothGrid(values[channel], columns, rows)
@@ -516,7 +519,13 @@ private class BackgroundGrid(
             val lumaMedian = 0.25f * median[0] + 0.5f * median[1] + 0.25f * median[2]
             val flat = FloatArray(columns * rows) { index ->
                 val local = 0.25f * values[0][index] + 0.5f * values[1][index] + 0.25f * values[2][index]
-                if (local > 1f && lumaMedian > 1f) (lumaMedian / local).coerceIn(0.6f, 4f) else 1f
+                if (local > 1f && lumaMedian > 1f) {
+                    // Partial flatten: lens falloff is reduced, a real sky gradient is left visible.
+                    val raw = (lumaMedian / local).coerceIn(0.65f, 3.2f)
+                    1f + (raw - 1f) * 0.72f
+                } else {
+                    1f
+                }
             }
             return BackgroundGrid(cell, columns, rows, values, flat, median, width, height)
         }
@@ -633,6 +642,94 @@ private fun blurSkyColourDifferences(
     // Colour blur keeps the original brightness, so a one-pixel spike can stay bright.
     // Replace those isolated spikes with the neighbour colour. Star cores keep their support.
     calmIsolatedColourSpikes(red, green, blue, luma, raw, wide, width, height, inverseSigma)
+}
+
+/**
+ * Small 3×3 chroma average in empty sky. Brightness stays put, and a star or its halo is left alone.
+ * Row buffers keep the original neighbour colour after earlier rows have already been rewritten.
+ */
+private fun calmSkyChroma3x3(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    luma: FloatArray,
+    raw: FloatArray,
+    wide: FloatArray,
+    width: Int,
+    height: Int,
+    sigma: Float,
+    skyEdge: Float,
+) {
+    if (width < 3 || height < 3) return
+    val inverseSigma = 1f / max(sigma, 0.25f)
+    val rgPrev = FloatArray(width)
+    val rgCurr = FloatArray(width)
+    val rgNext = FloatArray(width)
+    val bgPrev = FloatArray(width)
+    val bgCurr = FloatArray(width)
+    val bgNext = FloatArray(width)
+    val skyPrev = FloatArray(width)
+    val skyCurr = FloatArray(width)
+    val skyNext = FloatArray(width)
+    fun fill(y: Int, rg: FloatArray, bg: FloatArray, sky: FloatArray) {
+        val row = y * width
+        for (x in 0 until width) {
+            val i = row + x
+            rg[x] = red[i] - green[i]
+            bg[x] = blue[i] - green[i]
+            sky[x] = skyMixFromStar(raw[i], luma[i], wide[i], inverseSigma, skyEdge)
+        }
+    }
+    fill(0, rgCurr, bgCurr, skyCurr)
+    fill(min(1, height - 1), rgNext, bgNext, skyNext)
+    System.arraycopy(rgCurr, 0, rgPrev, 0, width)
+    System.arraycopy(bgCurr, 0, bgPrev, 0, width)
+    System.arraycopy(skyCurr, 0, skyPrev, 0, width)
+    for (y in 0 until height) {
+        if (y + 1 < height) fill(y + 1, rgNext, bgNext, skyNext)
+        else {
+            System.arraycopy(rgCurr, 0, rgNext, 0, width)
+            System.arraycopy(bgCurr, 0, bgNext, 0, width)
+            System.arraycopy(skyCurr, 0, skyNext, 0, width)
+        }
+        val row = y * width
+        for (x in 0 until width) {
+            val mix = skyCurr[x]
+            if (mix < 0.62f) continue
+            var rg = 0f
+            var bg = 0f
+            var n = 0
+            for (dy in -1..1) {
+                val skyRow = if (dy < 0) skyPrev else if (dy > 0) skyNext else skyCurr
+                val rgRow = if (dy < 0) rgPrev else if (dy > 0) rgNext else rgCurr
+                val bgRow = if (dy < 0) bgPrev else if (dy > 0) bgNext else bgCurr
+                for (dx in -1..1) {
+                    val xx = (x + dx).coerceIn(0, width - 1)
+                    if (skyRow[xx] < 0.45f) continue
+                    rg += rgRow[xx]
+                    bg += bgRow[xx]
+                    n += 1
+                }
+            }
+            if (n < 4) continue
+            rg /= n.toFloat()
+            bg /= n.toFloat()
+            val i = row + x
+            val yLuma = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
+            val gCalm = yLuma - 0.25f * rg - 0.25f * bg
+            val rCalm = gCalm + rg
+            val bCalm = gCalm + bg
+            red[i] += (rCalm - red[i]) * mix
+            green[i] += (gCalm - green[i]) * mix
+            blue[i] += (bCalm - blue[i]) * mix
+        }
+        System.arraycopy(rgCurr, 0, rgPrev, 0, width)
+        System.arraycopy(bgCurr, 0, bgPrev, 0, width)
+        System.arraycopy(skyCurr, 0, skyPrev, 0, width)
+        System.arraycopy(rgNext, 0, rgCurr, 0, width)
+        System.arraycopy(bgNext, 0, bgCurr, 0, width)
+        System.arraycopy(skyNext, 0, skyCurr, 0, width)
+    }
 }
 
 private fun calmIsolatedColourSpikes(

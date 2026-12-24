@@ -43,7 +43,7 @@ flowchart TD
 
 A run does not wait for the stack to finish before asking the camera for the next frame. The camera keeps exposing. A small queue (default 3 frames) holds copies for processing. If that queue is full, capture waits briefly for a free slot. If it is still full, the new frame is not processed and capture continues. That is a performance drop, counted separately from a camera failure. On a full-size RAW the queue is shortened when the requested length would not fit in the heap beside the stack, the dark, and the video buffers. A shorter queue can drop a late frame. That is preferred to running out of memory and losing the rest of the stack and the video.
 
-With **Keep every RAW** off, which is the normal mode, the RAW file is never written. The samples live in memory until the stack and the video have taken them, then they are released. The session folder’s `raw/` directory stays empty. Turn Keep every RAW on only when you want the DNG files afterwards. That mode can also refuse a long run when the disk budget cannot hold every DNG.
+With **Keep every RAW** off, which is the normal mode, the RAW file is never written. The samples live in memory until the stack and the video have taken them, then they are released. The session folder’s `raw/` directory stays empty. Turn Keep every RAW on only when you want the DNG files afterwards. Those DNGs are also copied to `DCIM/MeteorCam/raw`, including when Astro is off. That mode can also refuse a long run when the disk budget cannot hold every DNG.
 
 ## What “one frame” is
 
@@ -88,17 +88,17 @@ Dark frames themselves are averaged with alignment off. There are no stars to ma
 
 ### Star lock
 
-Stars are local peaks on a 4×4 binned copy of the frame, after the dark is removed. Each peak is then refined to a centroid on the full-resolution samples, because a 4-pixel grid rounds away the 1 or 2 pixel drift of a short exposure. Extended blobs are dropped so a cloud knot does not become a star. The brightest 30 remaining peaks are kept.
+Stars are local peaks on a 4×4 binned copy of the frame, after the dark is removed. Each peak is then refined to a centroid on the full-resolution samples, because a 4-pixel grid rounds away the 1 or 2 pixel drift of a short exposure. Extended blobs are dropped so a cloud knot, a lamp, or a bright disk does not become a star. The brightest 30 remaining peaks are kept.
 
-The first frame that has at least four of those peaks becomes the reference, placed at shift 0. Each later frame is matched against that reference until the sky has moved by about a pixel. A 0.5 s step is often a fraction of a pixel, and matching every frame against the previous one can drop that drift and draw a trail across a long session. Once the measured shift is large enough, the new peaks become the reference. The running total stays in fractions of a pixel; each frame is placed at the nearest whole pixel. Rounding every small step would throw the drift away.
+The peak floor is measured from the quieter bins, so a bright sky or a bright object in the corner does not hide the fainter stars of a short exposure. The first frame that has at least three of those peaks becomes the reference, placed at shift 0. Each later frame is matched against that reference until the sky has moved by about a pixel. A 0.5 s step is often a fraction of a pixel, and matching every frame against the previous one can drop that drift and draw a trail across a long session. Once the measured shift is large enough, the new peaks become the reference, as long as that frame still has a solid lock. The running total stays in fractions of a pixel; each frame is placed at the nearest whole pixel. Rounding every small step would throw the drift away.
 
 That matters on a tripod. The sky both drifts and turns. A lock taken on the first frame and never updated eventually disagrees across the picture, and a long tail of real frames would be rejected. Updating the lock after a measured pixel of motion follows that drift without throwing away the short steps.
 
-A match is accepted when at least four peaks agree on one shift within 2.5 pixels, and that shift is within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap). Star detection itself does not need a rotation model: each peak is a local centroid.
+A match is accepted when at least four peaks agree on one shift within 2.5 pixels, or when only three peaks are present and all three agree. That shift must be within 600 pixels of the reference. The search looks near zero first (a small step), then out to 400 pixels (a bump or a longer gap). Star detection itself does not need a rotation model: each peak is a local centroid.
 
-After the shift is known, the stack also measures the small turn since the last lock. The turn is added up across the session. While that total would move a corner star by less than about 0.75 pixel, the frame is still placed with the fast whole-pixel shift. Past that, the frame is resampled with the accumulated turn so edge stars stay points. The resample reads only pixels of the same Bayer colour, two pixels apart, so the colour filter is not mixed. A meteor hold follows the predicted shift and the predicted turn.
+After the shift is known, the stack also measures the small turn since the last lock. The turn is added up across the session. While that turn, since the last resample, would move a corner star by less than about 1 pixel, the frame is still placed with the fast whole-pixel shift. Past that, the frame is resampled with the accumulated turn so edge stars stay points. The resample reads only pixels of the same Bayer colour, two pixels apart, so the colour filter is not mixed. A meteor hold follows the predicted shift and the predicted turn.
 
-A shutter shorter than 2 s, including 0.5 s, still subtracts the dark and still locks the stars. A short session usually stays on the fast shift, because the sky has not turned far enough to need the resample. A longer 0.5 s session uses the same turn correction once the accumulated rotation would smear a corner star.
+A shutter shorter than 2 s, including 0.5 s, still subtracts the dark and still locks the stars. A short session usually stays on the fast shift. A longer 0.5 s session resamples only when the turn since the last resample would smear a corner star, so the stack can keep up with the shutter.
 
 ### Meteors, and what is left out
 
@@ -189,6 +189,8 @@ Shared storage, visible in the phone gallery:
 ```text
 DCIM/MeteorCam/Session_YYYY_MM_DD_NNN.jpg
 DCIM/MeteorCam/Session_YYYY_MM_DD_NNN.mp4
+DCIM/MeteorCam/raw/Session_YYYY_MM_DD_NNN_original_0001.dng
+DCIM/MeteorCam/raw/Dark_YYYY_MM_DD_NNN.dng
 ```
 
 `frames.json` is the place to decide whether the camera skipped an exposure. Compare sensor timestamps and camera frame numbers. A doubled gap on the first interval alone has shown up at startup and is not a run of lost frames. “Left out of the stack” in the report is the star-match count, not a camera drop.

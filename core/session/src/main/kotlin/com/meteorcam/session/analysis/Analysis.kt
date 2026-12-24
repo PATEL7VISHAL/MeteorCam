@@ -492,7 +492,7 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
             frameCount = frameCount,
             storageBudgetBytes = settings.storageBudgetBytes,
             saveJpeg = settings.saveJpeg || (singleShot && jpegSupported),
-            keepAllRaw = settings.keepAllRaw && stacking,
+            keepAllRaw = settings.keepAllRaw,
             processBufferFrames = com.meteorcam.session.stack.clampBufferFrames(settings.processBufferFrames),
             galleryRelativePath = com.meteorcam.session.model.GalleryLocation.sanitize(settings.galleryRelativePath),
             stackingEnabled = stacking,

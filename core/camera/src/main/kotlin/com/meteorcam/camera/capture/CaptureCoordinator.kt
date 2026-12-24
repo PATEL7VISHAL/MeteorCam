@@ -273,7 +273,11 @@ class CaptureCoordinator(private val context: Context) {
         scope.launch {
             val path = com.meteorcam.session.model.GalleryLocation.sanitize(_settings.value.galleryRelativePath)
             val ready = GalleryStore(context).ensureFolder(path)
-            _galleryNote.value = if (ready) "Gallery folder ready: $path" else "Could not create $path yet. Saving a photo will try again."
+            _galleryNote.value = if (ready) {
+                "Gallery folder ready: $path and $path/raw"
+            } else {
+                "Could not create $path yet. Saving a photo will try again."
+            }
         }
     }
 
@@ -333,6 +337,50 @@ class CaptureCoordinator(private val context: Context) {
             changed = true
         }
             changed
+        }
+    }
+
+    fun exportDark(id: String) {
+        if (_capture.value.phase == EnginePhase.CAPTURING) return
+        val dark = _darks.value.firstOrNull { it.id == id } ?: return
+        scope.launch {
+            val master = store.darksDir.resolve(dark.id).resolve("master.f32")
+            val samples = store.readFloatFile(master, dark.width * dark.height)
+            if (samples == null) {
+                _galleryNote.value = "This master dark has no RAW plane to save."
+                return@launch
+            }
+            val camera = _capability.value?.cameras?.firstOrNull { it.cameraId == dark.cameraId }
+            val tmp = java.io.File(context.cacheDir, "${dark.id}.dng")
+            try {
+                tmp.outputStream().use { output ->
+                    com.meteorcam.session.stack.writeBayerDng(
+                        output = output,
+                        samples = samples,
+                        width = dark.width,
+                        height = dark.height,
+                        cfa = camera?.colorFilterArrangement,
+                        blackLevel = com.meteorcam.session.stack.blackLevelOf(camera?.blackLevelPattern),
+                        whiteLevel = camera?.whiteLevel ?: 65535,
+                        cameraModel = camera?.cameraId ?: dark.cameraId,
+                        description = "MeteorCam master dark ${dark.id}",
+                    )
+                }
+                val saved = GalleryStore(context).publishRaw(
+                    _settings.value.galleryRelativePath,
+                    "${dark.id}.dng",
+                    tmp,
+                )
+                _galleryNote.value = if (saved == null) {
+                    "The gallery could not save this master dark."
+                } else {
+                    "Saved RAW to $saved"
+                }
+            } catch (error: Exception) {
+                _galleryNote.value = "The master dark RAW could not be written: ${error.message ?: error.javaClass.simpleName}"
+            } finally {
+                tmp.delete()
+            }
         }
     }
 

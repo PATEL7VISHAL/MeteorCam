@@ -69,6 +69,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     val report by coordinator.capability.collectAsStateWithLifecycle()
     val meter by coordinator.viewMeter.collectAsStateWithLifecycle()
     val presets by coordinator.presets.collectAsStateWithLifecycle()
+    val galleryNote by coordinator.galleryNote.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { coordinator.refreshFiles() }
     val busy = capture.phase == EnginePhase.CAPTURING
 
@@ -81,6 +82,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
     var warmupFrames by remember { mutableIntStateOf(0) }
     var warmupOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<String?>(null) }
     val camera = report?.cameras?.firstOrNull { it.cameraId == darkCameraId && it.error == null }
         ?: report?.cameras?.firstOrNull { it.cameraId == settings.cameraId && it.error == null }
 
@@ -244,6 +246,7 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
             Button(onClick = { coordinator.requestStop() }) { Text("Stop") }
         }
         capture.message?.let { Text(it) }
+        galleryNote?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
         Text("Masters", style = MaterialTheme.typography.titleMedium)
         Text(
             "The dot is dark quality after capture: red is a bad dark, then orange, yellow, and green for a very good covered dark. Older masters stay gray.",
@@ -256,9 +259,26 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
             DarkMasterTile(
                 dark = dark,
                 enabled = !busy,
+                onExport = { pendingExport = dark.id },
                 onDelete = { pendingDelete = dark.id },
             )
         }
+    }
+    pendingExport?.let { id ->
+        AlertDialog(
+            onDismissRequest = { pendingExport = null },
+            title = { Text("Save this master dark?") },
+            text = { Text("The master dark RAW will be saved to the gallery raw folder.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        coordinator.exportDark(id)
+                        pendingExport = null
+                    },
+                ) { Text("Save RAW") }
+            },
+            dismissButton = { TextButton(onClick = { pendingExport = null }) { Text("Cancel") } },
+        )
     }
     pendingDelete?.let { id ->
         AlertDialog(
@@ -344,6 +364,7 @@ private fun DarkLensRow(
 private fun DarkMasterTile(
     dark: com.meteorcam.session.model.DarkRecord,
     enabled: Boolean,
+    onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Row(
@@ -369,6 +390,16 @@ private fun DarkMasterTile(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .clickable(enabled = enabled, onClick = onExport),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("⤓", style = MaterialTheme.typography.titleMedium)
         }
         Box(
             modifier = Modifier

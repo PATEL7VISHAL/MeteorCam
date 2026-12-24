@@ -12,6 +12,7 @@ import com.meteorcam.session.stack.RawFrameBuffer
 import com.meteorcam.session.stack.RunningStack
 import com.meteorcam.session.stack.applyFieldRotation
 import com.meteorcam.session.stack.Star
+import com.meteorcam.session.stack.detectStars
 import com.meteorcam.session.stack.readFloatSamples
 import com.meteorcam.session.stack.selectDark
 import com.meteorcam.session.stack.rotationStep
@@ -23,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import kotlin.math.hypot
 
 class StackMathTest {
     @Test
@@ -182,6 +184,28 @@ class StackMathTest {
     }
 
     @Test
+    fun aLongSkyTurnStaysAPointAcrossManyFrames() {
+        val origin = listOf(16f to 16f, 48f to 18f, 20f to 46f, 50f to 50f, 34f to 32f)
+        val stack = RunningStack(64, 64, applyRotation = true)
+        assertTrue(stack.add(blobField(64, 64, origin), dark = null, align = true).integrated)
+        for (frame in 1..36) {
+            val angle = Math.toRadians(frame * 0.18).toFloat()
+            val moved = origin.map { (x, y) ->
+                val dx = x - 32f
+                val dy = y - 32f
+                val rx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 32f + frame * 0.08f
+                val ry = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 32f + frame * 0.05f
+                rx to ry
+            }
+            assertTrue(stack.add(blobField(64, 64, moved), dark = null, align = true).integrated)
+        }
+        val star = 16 * 64 + 16
+        val trailed = 22 * 64 + 22
+        assertTrue("star ${stack.mean[star]}", stack.mean[star] > 700f)
+        assertTrue("trail ${stack.mean[trailed]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trailed] + 300f)
+    }
+
+    @Test
     fun aSlowSiderealDriftStaysAPointAcrossManyShortFrames() {
         val origin = listOf(16f to 16f, 48f to 18f, 20f to 46f, 50f to 50f, 34f to 32f)
         val stack = RunningStack(64, 64, applyRotation = false)
@@ -217,6 +241,58 @@ class StackMathTest {
             maxShiftPx = 100,
         )
         assertNull(shift)
+    }
+
+    @Test
+    fun threeAgreeingStarsStillGiveAShift() {
+        val shift = translation(
+            reference = listOf(Star(8f, 8f, 1), Star(24f, 10f, 1), Star(12f, 28f, 1)),
+            current = listOf(Star(11f, 9f, 1), Star(27f, 11f, 1), Star(15f, 29f, 1)),
+            maxShiftPx = 40,
+        )
+        assertEquals(3f, shift!!.first, 0.01f)
+        assertEquals(1f, shift.second, 0.01f)
+    }
+
+    @Test
+    fun aShortFaintFrameWithThreeStarsStaysAligned() {
+        val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24))
+        val second = field(64, 64, listOf(12 to 10, 28 to 10, 12 to 26))
+        val stack = RunningStack(64, 64)
+        assertTrue(stack.add(first, dark = null, align = true).integrated)
+        val added = stack.add(second, dark = null, align = true)
+        assertTrue(added.integrated)
+        assertEquals(4, added.shiftX)
+        assertEquals(2, added.shiftY)
+        assertTrue(stack.mean[8 * 64 + 8] > 100f)
+        assertEquals(0, stack.heldFrames)
+    }
+
+    @Test
+    fun aBrightDiskDoesNotHideFainterStars() {
+        val width = 128
+        val height = 128
+        val samples = ShortArray(width * height) { 36 }
+        for (y in 8..40) {
+            for (x in 8..40) {
+                val dx = x - 24
+                val dy = y - 24
+                if (dx * dx + dy * dy <= 16 * 16) samples[y * width + x] = 900
+            }
+        }
+        val stars = listOf(70 to 20, 96 to 28, 40 to 78, 88 to 84, 110 to 70, 64 to 108)
+        for ((x, y) in stars) {
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    samples[(y + dy) * width + (x + dx)] = 160
+                }
+            }
+            samples[y * width + x] = 220
+        }
+        val found = detectStars(samples, width, height)
+        assertTrue("found ${found.size}", found.size >= 4)
+        assertTrue(found.any { hypot((it.x - 70).toDouble(), (it.y - 20).toDouble()) < 4.0 })
+        assertTrue(found.none { it.x < 44f && it.y < 44f })
     }
 
     @Test
@@ -497,6 +573,35 @@ class StackMathTest {
     @Test
     fun floatFileRoundTrips() {
         val out = ByteArrayOutputStream()
+        val dng = ByteArrayOutputStream()
+        com.meteorcam.session.stack.writeBayerDng(
+            output = dng,
+            samples = floatArrayOf(64f, 80f, 90f, 70f),
+            width = 2,
+            height = 2,
+            cfa = "RGGB",
+            blackLevel = 64f,
+            whiteLevel = 1023,
+            cameraModel = "0",
+            description = "MeteorCam master dark Dark_2026_12_23_005",
+        )
+        val bytes = dng.toByteArray()
+        assertEquals('I'.code.toByte(), bytes[0])
+        assertEquals('I'.code.toByte(), bytes[1])
+        assertTrue(bytes.size > 8 + 2 * 2 * 2)
+        val wide = ByteArrayOutputStream()
+        com.meteorcam.session.stack.writeBayerDng(
+            output = wide,
+            samples = FloatArray(64 * 48) { 80f },
+            width = 64,
+            height = 48,
+            cfa = "RGGB",
+            blackLevel = 64f,
+            whiteLevel = 1023,
+            cameraModel = "0",
+            description = "MeteorCam master dark Dark_2026_12_23_005",
+        )
+        assertTrue(wide.size() > 64 * 48 * 2)
         writeFloatSamples(out, floatArrayOf(1.5f, -2f, 1023f))
         val read = readFloatSamples(out.toByteArray(), 3)
         assertEquals(1.5f, read!![0], 0.001f)

@@ -57,7 +57,7 @@ fun SettingsScreen(
         )
         Text("Gallery folder", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Session previews are copied here so they show in the phone gallery. The folder is created if it is missing. Default is DCIM/MeteorCam.",
+            "Session previews are copied here so they show in the phone gallery. RAW files go in the raw folder inside it. The folders are created if they are missing. Default is DCIM/MeteorCam.",
             style = MaterialTheme.typography.bodySmall,
         )
         OutlinedTextField(

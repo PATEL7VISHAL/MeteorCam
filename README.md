@@ -131,6 +131,7 @@ When processing finishes, MeteorCam saves the results to:
 
 ```text
 DCIM/MeteorCam
+DCIM/MeteorCam/raw
 ```
 
 The session results include:

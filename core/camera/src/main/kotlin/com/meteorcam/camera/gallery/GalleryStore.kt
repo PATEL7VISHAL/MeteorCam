@@ -16,6 +16,13 @@ import java.io.File
 class GalleryStore(private val context: Context) {
     fun ensureFolder(relativePath: String): Boolean {
         val path = GalleryLocation.sanitize(relativePath)
+        val rawReady = ensureOneFolder(rawFolder(path))
+        return ensureOneFolder(path) && rawReady
+    }
+
+    fun rawFolder(relativePath: String): String = "${GalleryLocation.sanitize(relativePath)}/raw"
+
+    private fun ensureOneFolder(path: String): Boolean {
         return try {
             val directory = File(Environment.getExternalStorageDirectory(), path)
             if (directory.isDirectory || directory.mkdirs()) true else reserveWithMediaStore(path)
@@ -65,6 +72,48 @@ class GalleryStore(private val context: Context) {
             "$path/$displayName"
         } catch (_: Exception) {
             resolver.delete(uri, null, null)
+            null
+        }
+    }
+
+    fun publishRaw(relativePath: String, displayName: String, source: java.io.File): String? {
+        if (!source.isFile || source.length() <= 0L) return null
+        val path = rawFolder(relativePath)
+        ensureOneFolder(path)
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, path)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external"),
+        )
+        for (collection in collections) {
+            val uri = try {
+                resolver.insert(collection, values)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            try {
+                resolver.openOutputStream(uri)?.use { output ->
+                    source.inputStream().use { input -> input.copyTo(output) }
+                } ?: continue
+                val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                resolver.update(uri, published, null, null)
+                return "$path/$displayName"
+            } catch (_: Exception) {
+                resolver.delete(uri, null, null)
+            }
+        }
+        return try {
+            val dest = File(Environment.getExternalStorageDirectory(), "$path/$displayName")
+            dest.parentFile?.mkdirs()
+            source.copyTo(dest, overwrite = true)
+            if (dest.isFile && dest.length() > 0L) "$path/$displayName" else null
+        } catch (_: Exception) {
             null
         }
     }

@@ -151,6 +151,12 @@ class CameraScaleTest {
         assertEquals(1, plan.frameCount)
         assertFalse(plan.stackingEnabled)
         assertFalse(plan.timelapseEnabled)
+        val rawPeek = buildPlan(
+            UserSettings(cameraId = "0", astroEnabled = false, keepAllRaw = true),
+            camera,
+        ).plan!!
+        assertTrue(rawPeek.keepAllRaw)
+        assertEquals(1, rawPeek.frameCount)
     }
 
     @Test

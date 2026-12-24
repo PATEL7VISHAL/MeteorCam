@@ -142,7 +142,7 @@ data class UserSettings(
     val runChoice: String = RunChoice.QUICK_8,
     val saveJpeg: Boolean = false,
     val storageBudgetBytes: Long = StorageBudget.DEFAULT_BUDGET_BYTES,
-    /** Off by default. Turning it on keeps every DNG after a future stack and timelapse. */
+    /** Off by default. Turning it on keeps every DNG in the gallery raw folder. */
     val keepAllRaw: Boolean = false,
     /** Frames held for the stacker while capture continues. A full buffer drops the new frame. */
     val processBufferFrames: Int = 3,
