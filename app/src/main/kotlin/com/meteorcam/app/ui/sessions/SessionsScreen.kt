@@ -312,6 +312,12 @@ fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () 
         galleryNote?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
         Button(onClick = { coordinator.saveSessionToGallery(id) }) { Text("Save to gallery") }
         Button(onClick = { coordinator.exportStackedRaw(id) }, enabled = !busy && media?.raw == true) { Text("Save stacked RAW") }
+        if (media != null && media?.raw != true) {
+            Text(
+                "This session has no stacked RAW. Save stacked RAW and Fine-tune RAW need the stacked mean.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         Button(
             onClick = { fineTuneOpen = true },
             enabled = !busy && media?.any == true,

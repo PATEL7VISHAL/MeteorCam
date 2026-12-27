@@ -5,7 +5,8 @@
 - Photos can fine-tune a saved photo, stacked RAW, or timelapse at Soft, Balanced, or Strong. Soft clears cloud-like sky blotches and keeps compact stars sharp. Balanced lifts the sky a little and clears more grain. Strong makes the smoothest sky and drops small noise dots.
 - Timelapse fine-tune uses a lighter per-frame clean, sequential decode, and a pause when the phone is already warm, so a long clip finishes in less time.
 - Fine-tune of a timelapse shows an estimate before export, then elapsed time and a remaining time that updates once a second.
-- A finished stack can be saved as RAW to the gallery raw folder, with a JPEG preview beside it.
+- A finished stack can be saved as RAW to the gallery raw folder. Save stacked RAW writes only the DNG.
+- Options can keep or drop the stacked RAW after capture. Off keeps only the preview JPEG, and Save stacked RAW stays off for that session.
 - Star lock on a short exposure uses a quieter sky floor and can hold on three agreeing stars, so a faint 0.5 s frame is less likely to trail.
 - A 0.5 s stack resamples the sky turn only when that turn would move a corner star, so most frames stay on the fast shift and fewer frames miss the queue.
 - The still preview uses a spike limit that grows with local brightness, so dark sky stays cleaned and brighter sky is less likely to lose real detail.

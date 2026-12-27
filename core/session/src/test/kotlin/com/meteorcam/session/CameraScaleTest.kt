@@ -139,6 +139,7 @@ class CameraScaleTest {
         assertTrue(settings.captureSoundEnabled)
         assertTrue(settings.stackingEnabled)
         assertTrue(settings.astroEnabled)
+        assertTrue(settings.keepStackedRaw)
     }
 
     @Test
@@ -157,6 +158,18 @@ class CameraScaleTest {
         ).plan!!
         assertTrue(rawPeek.keepAllRaw)
         assertEquals(1, rawPeek.frameCount)
+    }
+
+    @Test
+    fun keepStackedRawFollowsTheOption() {
+        val camera = lens("OFF")
+        val kept = buildPlan(UserSettings(cameraId = "0"), camera).plan!!
+        assertTrue(kept.keepStackedRaw)
+        val dropped = buildPlan(
+            UserSettings(cameraId = "0", keepStackedRaw = false),
+            camera,
+        ).plan!!
+        assertFalse(dropped.keepStackedRaw)
     }
 
     @Test

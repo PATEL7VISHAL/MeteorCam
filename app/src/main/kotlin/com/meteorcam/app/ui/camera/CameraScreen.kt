@@ -816,6 +816,22 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Keep stacked RAW")
+                    Switch(
+                        checked = settings.keepStackedRaw,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(keepStackedRaw = checked) } },
+                        enabled = !capturing && settings.stackingEnabled,
+                    )
+                }
+                Text(
+                    if (settings.keepStackedRaw) {
+                        "The finished session keeps the stacked mean, so Photos can save or fine-tune that RAW."
+                    } else {
+                        "After capture only the preview JPEG is kept. Save stacked RAW stays off for that session."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Keep every RAW")
                     Switch(
                         checked = settings.keepAllRaw,

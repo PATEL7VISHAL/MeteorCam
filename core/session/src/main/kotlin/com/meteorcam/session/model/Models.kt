@@ -144,6 +144,8 @@ data class UserSettings(
     val storageBudgetBytes: Long = StorageBudget.DEFAULT_BUDGET_BYTES,
     /** Off by default. Turning it on keeps every DNG in the gallery raw folder. */
     val keepAllRaw: Boolean = false,
+    /** On by default. Off drops the stacked mean after the preview JPEG is written. */
+    val keepStackedRaw: Boolean = true,
     /** Frames held for the stacker while capture continues. A full buffer drops the new frame. */
     val processBufferFrames: Int = 3,
     /** Shared-storage folder for the session preview. The gallery reads images from here. */
@@ -185,6 +187,8 @@ data class CapturePlan(
     val storageBudgetBytes: Long = StorageBudget.DEFAULT_BUDGET_BYTES,
     val saveJpeg: Boolean = false,
     val keepAllRaw: Boolean = false,
+    /** Keep master_stack/stack.f32 after the session finishes. */
+    val keepStackedRaw: Boolean = true,
     val processBufferFrames: Int = 3,
     val integrateAsDark: Boolean = false,
     val galleryRelativePath: String = GalleryLocation.DEFAULT,

@@ -71,9 +71,7 @@ class FineTuneEngine(
         val dir = store.sessionsDir.resolve(sessionId)
         val photo = galleryFile(gallery, "$sessionId.jpg").isFile ||
             dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg").toFile().isFile
-        val raw = dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32").toFile().isFile ||
-            galleryFile("$gallery/raw", "$sessionId.dng").isFile ||
-            sessionHasDng(dir.resolve(SessionLayout.RAW_DIR).toFile())
+        val raw = dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32").toFile().isFile
         val timelapse = galleryFile(gallery, "$sessionId.mp4").isFile ||
             dir.resolve("timelapse.mp4").toFile().isFile
         return SessionMedia(photo, raw, timelapse)
@@ -122,7 +120,6 @@ class FineTuneEngine(
         sessionId: String,
         galleryPath: String,
         camera: CameraCapability?,
-        deviceRotation: Int,
     ): FineTuneExport {
         val gallery = GalleryLocation.sanitize(galleryPath)
         val stack = readStack(sessionId) ?: return FineTuneExport(emptyList(), "This session has no stacked RAW to save.")
@@ -130,13 +127,10 @@ class FineTuneEngine(
             ?: return FineTuneExport(emptyList(), "The stacked RAW could not be written.")
         val savedRaw = GalleryStore(context).publishRaw(gallery, "$sessionId.dng", dng)
         dng.delete()
-        val preview = gradeToJpeg(sessionId, stack.samples, stack.width, stack.height, camera, deviceRotation)
-        val savedJpeg = preview?.let { GalleryStore(context).publishJpeg(gallery, "${sessionId}_stack.jpg", it) }
-        val saved = listOfNotNull(savedRaw, savedJpeg)
         return if (savedRaw == null) {
-            FineTuneExport(saved, "The gallery could not save the stacked RAW.")
+            FineTuneExport(emptyList(), "The gallery could not save the stacked RAW.")
         } else {
-            FineTuneExport(saved, "Saved stacked RAW to $savedRaw" + (savedJpeg?.let { " and preview $it" } ?: ""))
+            FineTuneExport(listOf(savedRaw), "Saved stacked RAW to $savedRaw")
         }
     }
 
@@ -423,9 +417,6 @@ class FineTuneEngine(
 
     private fun galleryFile(relative: String, name: String): File =
         File(Environment.getExternalStorageDirectory(), "$relative/$name")
-
-    private fun sessionHasDng(dir: File): Boolean =
-        dir.isDirectory && dir.listFiles()?.any { it.isFile && it.name.endsWith(".dng") } == true
 
     private fun previewBin(width: Int, height: Int): Int {
         val longEdge = maxOf(width, height)

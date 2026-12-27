@@ -120,7 +120,7 @@ This does not lower the quality of frames that match. They are aligned the same 
 
 ### The still you see
 
-At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. Before demosaic, isolated Bayer spikes are replaced with the same-colour neighbour median so a one-pixel leftover does not become a red or green dot. The spike limit grows with local brightness, and detected star areas are left alone. A star core has bright same-colour neighbours, so it is left alone. The preview is graded at the sensor size so stars stay sharp. In empty sky the grade blurs red-minus-green and blue-minus-green, then rebuilds colour on the original brightness. Star colour stays sharp. A one-pixel colour spike is treated as sky, because a star still stands up after the 3×3 blur. The mean is released after demosaic, and the colour planes are dropped before the bitmap is built, so that full-size grade can stay inside the heap. If it still does not fit, the mean is binned 2×2 and scaled back. The preview does not use the GPU path.
+At the end of the run the mean is saved as `master_stack/stack.f32` (one 32-bit float per pixel). A colour JPEG preview is rendered from it with the stronger still grade on the CPU, then copied to `DCIM/MeteorCam`. The float file is the stack. The JPEG is a view of it. **Keep stacked RAW** is on by default, so that float file stays in the session. Turn it off to drop `stack.f32` after the preview is written. The gallery still gets the JPEG, and Photos can no longer save or fine-tune that session’s stacked RAW. Before demosaic, isolated Bayer spikes are replaced with the same-colour neighbour median so a one-pixel leftover does not become a red or green dot. The spike limit grows with local brightness, and detected star areas are left alone. A star core has bright same-colour neighbours, so it is left alone. The preview is graded at the sensor size so stars stay sharp. In empty sky the grade blurs red-minus-green and blue-minus-green, then rebuilds colour on the original brightness. Star colour stays sharp. A one-pixel colour spike is treated as sky, because a star still stands up after the 3×3 blur. The mean is released after demosaic, and the colour planes are dropped before the bitmap is built, so that full-size grade can stay inside the heap. If it still does not fit, the mean is binned 2×2 and scaled back. The preview does not use the GPU path.
 
 ## Timelapse
 
@@ -176,7 +176,7 @@ Sessions/Session_YYYY_MM_DD_NNN/
   session.json                         plan, counts, notes
   metadata/frames.json                 one record per capture, including sensor time
   metadata/benchmark.txt               the human report
-  master_stack/stack.f32               the mean
+  master_stack/stack.f32               the mean, kept when Keep stacked RAW is on
   master_stack/stack.json              width, frames integrated, skips
   master_stack/preview.jpg
 DarkLibrary/Dark_YYYY_MM_DD_NNN/
@@ -194,7 +194,7 @@ DCIM/MeteorCam/raw/Session_YYYY_MM_DD_NNN.dng
 DCIM/MeteorCam/raw/Dark_YYYY_MM_DD_NNN.dng
 ```
 
-After a session is saved, Photos can fine-tune the photo, the stacked RAW, or the timelapse. Soft reduces mid-scale sky blotches, then applies a night-sky curve that darkens the background and restores compact star cores so they stay sharp. Balanced lifts the sky a little, flattens more grain, and can drop isolated noise dots and faint stars. Strong flattens the sky further and drops more of those small dots. The preview is a small copy. A timelapse preview uses only the first frame. Timelapse export uses a lighter per-frame clean than a still: Soft is a short structure pass and the night-sky curve, and Balanced and Strong flatten more sky while leaving bright stars sharp. Frames are decoded in order, the next frame is read while the current frame is cleaned, and the previous cleaned frame is encoded at the same time. The Fine-tune dialog shows about how long a timelapse export will take, then elapsed time and a remaining time that updates once a second. Export pauses briefly if the phone is already warm. Export writes a new gallery file and leaves the original session files in place. A second export of the same strength replaces that tuned copy. The stacked RAW is the float mean written as a Bayer DNG. Fine-tune of that RAW stays linear, then a JPEG preview is saved beside it.
+After a session is saved, Photos can fine-tune the photo, the stacked RAW, or the timelapse. Soft reduces mid-scale sky blotches, then applies a night-sky curve that darkens the background and restores compact star cores so they stay sharp. Balanced lifts the sky a little, flattens more grain, and can drop isolated noise dots and faint stars. Strong flattens the sky further and drops more of those small dots. The preview is a small copy. A timelapse preview uses only the first frame. Timelapse export uses a lighter per-frame clean than a still: Soft is a short structure pass and the night-sky curve, and Balanced and Strong flatten more sky while leaving bright stars sharp. Frames are decoded in order, the next frame is read while the current frame is cleaned, and the previous cleaned frame is encoded at the same time. The Fine-tune dialog shows about how long a timelapse export will take, then elapsed time and a remaining time that updates once a second. Export pauses briefly if the phone is already warm. Export writes a new gallery file and leaves the original session files in place. A second export of the same strength replaces that tuned copy. The stacked RAW is the float mean written as a Bayer DNG. Save stacked RAW writes only that DNG. Fine-tune of that RAW stays linear, then a JPEG preview is saved beside the tuned DNG.
 
 `frames.json` is the place to decide whether the camera skipped an exposure. Compare sensor timestamps and camera frame numbers. A doubled gap on the first interval alone has shown up at startup and is not a run of lost frames. “Left out of the stack” in the report is the star-match count, not a camera drop.
 
@@ -214,6 +214,7 @@ Used only when `settings.json` is absent. If that file already exists, the phone
 | Capture pace | Max |
 | Playback | 24 |
 | Shutter sound | on |
+| Keep stacked RAW | on |
 | Keep every RAW | off |
 | Run length | 8 frames, until you pick a longer one |
 

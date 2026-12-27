@@ -266,6 +266,7 @@ class CameraEngine(
                 durationMs = null,
                 integrateAsDark = true,
                 keepAllRaw = false,
+                keepStackedRaw = true,
                 saveJpeg = false,
                 timelapseEnabled = false,
                 stackingEnabled = true,
@@ -1061,8 +1062,14 @@ class CameraEngine(
                         notes += "The gallery copy could not be saved."
                     }
                 }
-                notes += "Running mean saved to ${SessionLayout.MASTER_DIR}/stack.f32 " +
-                    if (darkSubtracted) "with the master dark removed." else "without a master dark."
+                val stackFile = dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32")
+                if (plan.keepStackedRaw || !java.nio.file.Files.isRegularFile(preview)) {
+                    notes += "Running mean saved to ${SessionLayout.MASTER_DIR}/stack.f32 " +
+                        if (darkSubtracted) "with the master dark removed." else "without a master dark."
+                } else {
+                    java.nio.file.Files.deleteIfExists(stackFile)
+                    notes += "Stacked RAW was not kept. The preview JPEG is the finished still."
+                }
             }
             notes
         } catch (error: Exception) {

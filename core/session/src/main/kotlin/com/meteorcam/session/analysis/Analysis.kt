@@ -133,7 +133,11 @@ fun estimateCapture(
         notes += "The duration frame count is an upper bound. Write latency will reduce the number of frames."
     }
     val budgetBound = if (!plan.keepAllRaw) {
-        notes += "Keep every RAW is off. The storage budget does not limit this run. Disk use is the one stack file."
+        notes += if (plan.keepStackedRaw) {
+            "Keep every RAW is off. The storage budget does not limit this run. Disk use is the one stack file."
+        } else {
+            "Keep every RAW is off. The storage budget does not limit this run. The stacked mean is dropped after the preview JPEG is written."
+        }
         null
     } else if (measuredFrameBytes != null && measuredFrameBytes > 0) {
         plan.storageBudgetBytes / measuredFrameBytes
@@ -493,6 +497,7 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
             storageBudgetBytes = settings.storageBudgetBytes,
             saveJpeg = settings.saveJpeg || (singleShot && jpegSupported),
             keepAllRaw = settings.keepAllRaw,
+            keepStackedRaw = settings.keepStackedRaw,
             processBufferFrames = com.meteorcam.session.stack.clampBufferFrames(settings.processBufferFrames),
             galleryRelativePath = com.meteorcam.session.model.GalleryLocation.sanitize(settings.galleryRelativePath),
             stackingEnabled = stacking,

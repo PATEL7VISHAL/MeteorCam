@@ -76,7 +76,7 @@ fun SettingsScreen(
         galleryNote?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
         Text("Storage budget", style = MaterialTheme.typography.titleMedium)
         Text(
-            "The budget limits a run only while Keep every RAW is on. A normal session stores one stack, plus the gallery JPEG.",
+            "The budget limits a run only while Keep every RAW is on. A normal session stores one stack, plus the gallery JPEG. Turn Keep stacked RAW off to keep only the preview after capture.",
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

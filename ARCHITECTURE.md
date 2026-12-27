@@ -27,7 +27,7 @@ Stacking math lives in `:core:session`. Camera capture, the GPU crisp grade, and
 ```
 MeteorCam/Sessions/Session_YYYY_MM_DD_NNN/
   session.json
-  master_stack/          stack.f32, stack.json, preview.jpg
+  master_stack/          stack.f32 when Keep stacked RAW is on, plus stack.json and preview.jpg
   timelapse/             the session video, when a timelapse was requested
   meteors/candidates/    reserved. No detector writes here yet
   raw/original_0001.dng
