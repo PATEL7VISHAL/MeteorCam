@@ -190,8 +190,11 @@ Shared storage, visible in the phone gallery:
 DCIM/MeteorCam/Session_YYYY_MM_DD_NNN.jpg
 DCIM/MeteorCam/Session_YYYY_MM_DD_NNN.mp4
 DCIM/MeteorCam/raw/Session_YYYY_MM_DD_NNN_original_0001.dng
+DCIM/MeteorCam/raw/Session_YYYY_MM_DD_NNN.dng
 DCIM/MeteorCam/raw/Dark_YYYY_MM_DD_NNN.dng
 ```
+
+After a session is saved, Photos can fine-tune the photo, the stacked RAW, or the timelapse. Soft reduces mid-scale sky blotches, then applies a night-sky curve that darkens the background and restores compact star cores so they stay sharp. Balanced lifts the sky a little, flattens more grain, and can drop isolated noise dots and faint stars. Strong flattens the sky further and drops more of those small dots. The preview is a small copy. A timelapse preview uses only the first frame. Timelapse export uses a lighter per-frame clean than a still: Soft is a short structure pass and the night-sky curve, and Balanced and Strong flatten more sky while leaving bright stars sharp. Frames are decoded in order and the next frame is read while the current frame is cleaned. Export pauses briefly if the phone is already warm. Export writes a new gallery file and leaves the original session files in place. A second export of the same strength replaces that tuned copy. The stacked RAW is the float mean written as a Bayer DNG. Fine-tune of that RAW stays linear, then a JPEG preview is saved beside it.
 
 `frames.json` is the place to decide whether the camera skipped an exposure. Compare sensor timestamps and camera frame numbers. A doubled gap on the first interval alone has shown up at startup and is not a run of lost frames. “Left out of the stack” in the report is the star-match count, not a camera drop.
 
@@ -223,6 +226,7 @@ The values live as the defaults of `UserSettings` in `core/session/src/main/kotl
 | How long a meteor is kept, or how a shift or sky turn is accepted | `core/session/.../stack/StackMath.kt` (`RunningStack`, `translation`, `rotationStep`, `unalignedKeepFrames`, `applyFieldRotation`) |
 | Which dark is selected | `selectDark` / `resolveDark` in the same file |
 | Sky colour, noise smoothing, the look of the JPEG and the video | `core/session/.../stack/AstroToner.kt` (`astroGrade`, `TemporalMean`) |
+| Fine-tune of a saved photo, stacked RAW, or timelapse | `core/session/.../stack/SkyFineTune.kt`, and `core/camera/.../finetune/` |
 | GPU crisp grade for the timelapse, and the CPU fallback | `core/camera/.../stack/GpuCrispGrade.kt`, called from `binnedFramePixels` |
 | How many frames the queue holds, and the text of the report | `CameraEngine.kt` in `core/camera`, and `processBufferFrames` on `UserSettings` |
 | Video queues, and when a frame is missing from the file only | `core/camera/.../stack/TimelapsePipeline.kt` |

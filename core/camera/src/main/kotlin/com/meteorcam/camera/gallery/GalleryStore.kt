@@ -3,6 +3,7 @@ package com.meteorcam.camera.gallery
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import com.meteorcam.session.model.GalleryLocation
@@ -56,6 +57,7 @@ class GalleryStore(private val context: Context) {
         val path = GalleryLocation.sanitize(relativePath)
         ensureFolder(path)
         val resolver = context.contentResolver
+        replaceExisting(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, path, displayName)
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -81,6 +83,8 @@ class GalleryStore(private val context: Context) {
         val path = rawFolder(relativePath)
         ensureOneFolder(path)
         val resolver = context.contentResolver
+        replaceExisting(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, path, displayName)
+        replaceExisting(MediaStore.Files.getContentUri("external"), path, displayName)
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
@@ -123,6 +127,7 @@ class GalleryStore(private val context: Context) {
         val path = GalleryLocation.sanitize(relativePath)
         ensureFolder(path)
         val resolver = context.contentResolver
+        replaceExisting(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, path, displayName)
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -141,6 +146,16 @@ class GalleryStore(private val context: Context) {
             resolver.delete(uri, null, null)
             null
         }
+    }
+
+    private fun replaceExisting(collection: Uri, path: String, displayName: String) {
+        val resolver = context.contentResolver
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?"
+        val relative = if (path.endsWith("/")) path else "$path/"
+        resolver.delete(collection, selection, arrayOf(relative, displayName))
+        resolver.delete(collection, selection, arrayOf(path.trimEnd('/'), displayName))
+        val file = File(Environment.getExternalStorageDirectory(), "${path.trimEnd('/')}/$displayName")
+        if (file.isFile) file.delete()
     }
 
     private fun reserveWithMediaStore(path: String): Boolean {

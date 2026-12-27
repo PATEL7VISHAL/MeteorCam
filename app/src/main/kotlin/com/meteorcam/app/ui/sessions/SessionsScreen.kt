@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -96,6 +97,8 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var confirm by remember { mutableStateOf<List<String>?>(null) }
+    var fineTuneId by remember { mutableStateOf<String?>(null) }
+    var fineTuneMedia by remember { mutableStateOf<com.meteorcam.camera.finetune.SessionMedia?>(null) }
     val busy = capture.phase == EnginePhase.CAPTURING
     LaunchedEffect(Unit) {
         coordinator.refreshFiles()
@@ -152,6 +155,34 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
                                         .background(if (picked) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f)),
                                 )
                             } else {
+                                val media by produceState<com.meteorcam.camera.finetune.SessionMedia?>(null, id, generation) {
+                                    value = coordinator.sessionMedia(id)
+                                }
+                                val canTune = media?.any == true && !busy
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(8.dp)
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = if (canTune) 0.55f else 0.28f))
+                                        .clickable(enabled = canTune) {
+                                            fineTuneId = id
+                                            fineTuneMedia = media
+                                        }
+                                        .semantics { contentDescription = "Fine-tune" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (media == null) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White,
+                                        )
+                                    } else {
+                                        TuneMark(enabled = canTune)
+                                    }
+                                }
                                 Box(
                                     Modifier
                                         .align(Alignment.TopEnd)
@@ -213,6 +244,19 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
+    val tuneId = fineTuneId
+    val tuneMedia = fineTuneMedia
+    if (tuneId != null && tuneMedia != null) {
+        FineTuneDialog(
+            coordinator = coordinator,
+            sessionId = tuneId,
+            media = tuneMedia,
+            onDismiss = {
+                fineTuneId = null
+                fineTuneMedia = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -222,6 +266,10 @@ fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () 
     val saved = coordinator.sessionGalleryLocation(id)
     var generation by remember { mutableIntStateOf(0) }
     var confirm by remember { mutableStateOf(false) }
+    var fineTuneOpen by remember { mutableStateOf(false) }
+    val media by produceState<com.meteorcam.camera.finetune.SessionMedia?>(null, id, generation) {
+        value = coordinator.sessionMedia(id)
+    }
     val capture by coordinator.capture.collectAsStateWithLifecycle()
     val busy = capture.phase == EnginePhase.CAPTURING
     LaunchedEffect(id) {
@@ -263,6 +311,11 @@ fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () 
         Text(saved ?: "This preview is not in the gallery yet.", style = MaterialTheme.typography.bodyMedium)
         galleryNote?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
         Button(onClick = { coordinator.saveSessionToGallery(id) }) { Text("Save to gallery") }
+        Button(onClick = { coordinator.exportStackedRaw(id) }, enabled = !busy && media?.raw == true) { Text("Save stacked RAW") }
+        Button(
+            onClick = { fineTuneOpen = true },
+            enabled = !busy && media?.any == true,
+        ) { Text(if (media == null) "Checking files" else "Fine-tune") }
         TextButton(onClick = { confirm = true }, enabled = !busy) { Text("Delete") }
         if (confirm) {
             AlertDialog(
@@ -287,6 +340,29 @@ fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () 
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
             )
+        }
+    }
+    val readyMedia = media
+    if (fineTuneOpen && readyMedia != null) {
+        FineTuneDialog(
+            coordinator = coordinator,
+            sessionId = id,
+            media = readyMedia,
+            onDismiss = { fineTuneOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun TuneMark(enabled: Boolean) {
+    val color = if (enabled) Color.White else Color.White.copy(alpha = 0.45f)
+    Canvas(Modifier.size(18.dp)) {
+        val s = size.minDimension
+        listOf(0.28f, 0.5f, 0.72f).forEachIndexed { index, y ->
+            val cy = s * y
+            drawLine(color, Offset(s * 0.12f, cy), Offset(s * 0.88f, cy), strokeWidth = s * 0.08f, cap = StrokeCap.Round)
+            val knob = s * (0.32f + index * 0.18f)
+            drawCircle(color, radius = s * 0.08f, center = Offset(knob, cy))
         }
     }
 }

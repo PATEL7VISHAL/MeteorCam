@@ -457,6 +457,76 @@ class CaptureCoordinator(private val context: Context) {
         }
     }
 
+    suspend fun sessionMedia(sessionId: String): com.meteorcam.camera.finetune.SessionMedia =
+        withContext(Dispatchers.IO) {
+            com.meteorcam.camera.finetune.FineTuneEngine(context, store)
+                .resolveMedia(sessionId, _settings.value.galleryRelativePath)
+        }
+
+    suspend fun fineTunePreview(
+        sessionId: String,
+        source: com.meteorcam.camera.finetune.FineTuneSource,
+        strength: com.meteorcam.session.stack.FineTuneStrength,
+    ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val session = store.readManifest(store.sessionsDir.resolve(sessionId))
+        val camera = _capability.value?.cameras?.firstOrNull { it.cameraId == session?.plan?.cameraId }
+            ?: selectedCamera()
+        com.meteorcam.camera.finetune.FineTuneEngine(context, store).preview(
+            sessionId,
+            _settings.value.galleryRelativePath,
+            source,
+            strength,
+            camera,
+            deviceRotation(context),
+        )
+    }
+
+    suspend fun exportFineTune(
+        sessionId: String,
+        source: com.meteorcam.camera.finetune.FineTuneSource,
+        strength: com.meteorcam.session.stack.FineTuneStrength,
+        onProgress: (String) -> Unit = {},
+    ): com.meteorcam.camera.finetune.FineTuneExport = withContext(Dispatchers.IO) {
+        if (_capture.value.phase == EnginePhase.CAPTURING) {
+            return@withContext com.meteorcam.camera.finetune.FineTuneExport(
+                emptyList(),
+                "Wait until capture finishes before exporting.",
+            )
+        }
+        val session = store.readManifest(store.sessionsDir.resolve(sessionId))
+        val camera = _capability.value?.cameras?.firstOrNull { it.cameraId == session?.plan?.cameraId }
+            ?: selectedCamera()
+        val result = com.meteorcam.camera.finetune.FineTuneEngine(context, store).export(
+            sessionId,
+            _settings.value.galleryRelativePath,
+            source,
+            strength,
+            camera,
+            deviceRotation(context),
+            onProgress,
+        )
+        _galleryNote.value = result.message
+        result
+    }
+
+    fun exportStackedRaw(sessionId: String) {
+        if (_capture.value.phase == EnginePhase.CAPTURING) return
+        scope.launch {
+            val session = store.readManifest(store.sessionsDir.resolve(sessionId))
+            val camera = _capability.value?.cameras?.firstOrNull { it.cameraId == session?.plan?.cameraId }
+                ?: selectedCamera()
+            val result = withContext(Dispatchers.IO) {
+                com.meteorcam.camera.finetune.FineTuneEngine(context, store).exportStackedRaw(
+                    sessionId,
+                    _settings.value.galleryRelativePath,
+                    camera,
+                    deviceRotation(context),
+                )
+            }
+            _galleryNote.value = result.message
+        }
+    }
+
     private fun refreshPreviewSoon() {
         previewRefresh?.cancel()
         previewRefresh = scope.launch {

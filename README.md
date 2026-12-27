@@ -45,6 +45,8 @@ Try a balance. Do not always use the shortest shutter or the highest ISO. Pick a
 - Star alignment and image stacking on the CPU.
 - H.264 timelapse generation. The video uses a lighter crisp grade, on the GPU when the phone supports it.
 - Optional RAW frame retention.
+- Save the stacked RAW to `DCIM/MeteorCam/raw`, with a JPEG preview.
+- Fine-tune a saved photo, stacked RAW, or timelapse after capture. Soft clears cloud-like sky blotches, Balanced lifts the sky and clears more grain, and Strong makes the smoothest sky. Timelapse uses a lighter per-frame clean and overlapping decode so a long clip finishes sooner.
 - Session reports with capture and processing information, including how many times the star lock broke.
 
 ## Build
@@ -138,11 +140,12 @@ The session results include:
 
 - **Stacked JPEG:** The final aligned and combined image.
 - **Timelapse:** An H.264 video of the capture session.
+- **Stacked RAW:** Optional, from Photos, saved under `DCIM/MeteorCam/raw` with a JPEG preview.
 - **Session report:** Capture settings and processing details, including frames excluded from stacking.
 
 A frame can be excluded from stacking when its stars cannot be aligned reliably with the other frames. This does not necessarily mean that the frame is lost from the timelapse.
 
-The Photos screen lists saved sessions and their reports.
+The Photos screen lists saved sessions and their reports. Open Fine-tune on a session to preview Soft, Balanced, or Strong, then export a new copy.
 
 ## Why this exists
 
