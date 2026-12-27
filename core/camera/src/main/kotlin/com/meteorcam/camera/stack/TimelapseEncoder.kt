@@ -13,6 +13,7 @@ import java.io.File
 internal class TimelapseEncoder(
     private val file: File,
     private val playbackFps: Int = 10,
+    private val parallelYuv: Boolean = true,
 ) {
     private val frameRate = playbackFps.coerceIn(1, 60)
     private var codec: MediaCodec? = null
@@ -268,39 +269,45 @@ internal class TimelapseEncoder(
             null
         }
         // Rows write distinct bytes (chroma only from even rows), so they can run on separate threads.
-        com.meteorcam.session.stack.parallelRows(height) { fromRow, toRow ->
-        for (y in fromRow until toRow) {
-            val yRow = y * yStride
-            val chromaRow = (y / 2) * uStride
-            for (x in 0 until width) {
-                val pixel = sampleUpright(src, srcWidth, srcHeight, turn, x, y, width, height)
-                val r = pixel shr 16 and 0xFF
-                val g = pixel shr 8 and 0xFF
-                val b = pixel and 0xFF
-                val yIndex = yRow + x * yPlane.pixelStride
-                if (yIndex in yBytes.indices) {
-                    yBytes[yIndex] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
-                }
-                if (y % 2 == 0 && x % 2 == 0) {
-                    val p01 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y, width, height)
-                    val p10 = sampleUpright(src, srcWidth, srcHeight, turn, x, y + 1, width, height)
-                    val p11 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y + 1, width, height)
-                    val u = (chromaU(r, g, b) + chromaU(p01) + chromaU(p10) + chromaU(p11) + 2) / 4
-                    val v = (chromaV(r, g, b) + chromaV(p01) + chromaV(p10) + chromaV(p11) + 2) / 4
-                    val chromaX = x / 2
-                    if (interleaved) {
-                        val index = chromaRow + chromaX * uPlane.pixelStride
-                        if (index in uBytes.indices) uBytes[index] = u.toByte()
-                        if (index + 1 in uBytes.indices) uBytes[index + 1] = v.toByte()
-                    } else if (vPlane != null && vBytes != null) {
-                        val uIndex = chromaRow + chromaX * uPlane.pixelStride
-                        val vIndex = (y / 2) * vPlane.rowStride + chromaX * vPlane.pixelStride
-                        if (uIndex in uBytes.indices) uBytes[uIndex] = u.toByte()
-                        if (vIndex in vBytes.indices) vBytes[vIndex] = v.toByte()
+        // Fine-tune keeps this pass on one thread so it does not share the cleaner's row pool.
+        val writeRows = { fromRow: Int, toRow: Int ->
+            for (y in fromRow until toRow) {
+                val yRow = y * yStride
+                val chromaRow = (y / 2) * uStride
+                for (x in 0 until width) {
+                    val pixel = sampleUpright(src, srcWidth, srcHeight, turn, x, y, width, height)
+                    val r = pixel shr 16 and 0xFF
+                    val g = pixel shr 8 and 0xFF
+                    val b = pixel and 0xFF
+                    val yIndex = yRow + x * yPlane.pixelStride
+                    if (yIndex in yBytes.indices) {
+                        yBytes[yIndex] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
+                    }
+                    if (y % 2 == 0 && x % 2 == 0) {
+                        val p01 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y, width, height)
+                        val p10 = sampleUpright(src, srcWidth, srcHeight, turn, x, y + 1, width, height)
+                        val p11 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y + 1, width, height)
+                        val u = (chromaU(r, g, b) + chromaU(p01) + chromaU(p10) + chromaU(p11) + 2) / 4
+                        val v = (chromaV(r, g, b) + chromaV(p01) + chromaV(p10) + chromaV(p11) + 2) / 4
+                        val chromaX = x / 2
+                        if (interleaved) {
+                            val index = chromaRow + chromaX * uPlane.pixelStride
+                            if (index in uBytes.indices) uBytes[index] = u.toByte()
+                            if (index + 1 in uBytes.indices) uBytes[index + 1] = v.toByte()
+                        } else if (vPlane != null && vBytes != null) {
+                            val uIndex = chromaRow + chromaX * uPlane.pixelStride
+                            val vIndex = (y / 2) * vPlane.rowStride + chromaX * vPlane.pixelStride
+                            if (uIndex in uBytes.indices) uBytes[uIndex] = u.toByte()
+                            if (vIndex in vBytes.indices) vBytes[vIndex] = v.toByte()
+                        }
                     }
                 }
             }
         }
+        if (parallelYuv) {
+            com.meteorcam.session.stack.parallelRows(height, writeRows)
+        } else {
+            writeRows(0, height)
         }
         putAll(yPlane.buffer, yBytes)
         putAll(uPlane.buffer, uBytes)

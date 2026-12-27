@@ -17,7 +17,7 @@ internal object FineTuneVideo {
         source: File,
         dest: File,
         strength: FineTuneStrength,
-        onProgress: (String) -> Unit,
+        onProgress: (FineTuneProgress) -> Unit,
         pace: () -> Unit = {},
     ): Boolean {
         if (!source.isFile) return false
@@ -29,42 +29,48 @@ internal object FineTuneVideo {
         source: File,
         dest: File,
         strength: FineTuneStrength,
-        onProgress: (String) -> Unit,
+        onProgress: (FineTuneProgress) -> Unit,
         pace: () -> Unit,
     ): Boolean {
         val decoder = FineTuneDecoder.open(source) ?: return false
-        val worker = Executors.newSingleThreadExecutor()
+        val decodeWorker = Executors.newSingleThreadExecutor()
+        val encodeWorker = Executors.newSingleThreadExecutor()
         return try {
             val width = decoder.width
             val height = decoder.height
             val count = decoder.frameCount.coerceAtLeast(1)
-            val encoder = TimelapseEncoder(dest, decoder.fps)
+            val encoder = TimelapseEncoder(dest, decoder.fps, parallelYuv = false)
             val scratch = FineTuneScratch(width, height)
-            var current = IntArray(width * height)
-            var next = IntArray(width * height)
-            if (!decoder.next(current)) return false
+            val buffers = Array(3) { IntArray(width * height) }
+            if (!decoder.next(buffers[0])) return false
+            var encodeJob: Future<*>? = null
             var written = 0
             var index = 0
-            while (true) {
-                onProgress("Tuning frame ${index + 1} of $count")
+            var more = true
+            while (more) {
+                onProgress(FineTuneProgress("Tuning frame ${index + 1} of $count", index + 1, count))
                 pace()
-                val pending: Future<Boolean> = worker.submit<Boolean> { decoder.next(next) }
-                fineTuneVideoRgb(current, width, height, strength, scratch)
-                encoder.add(GradedFrame(current, width, height, 0))
-                val hasNext = pending.get()
+                val decodeJob: Future<Boolean> = decodeWorker.submit<Boolean> {
+                    decoder.next(buffers[(index + 1) % 3])
+                }
+                fineTuneVideoRgb(buffers[index % 3], width, height, strength, scratch)
+                encodeJob?.get()
+                val pixels = buffers[index % 3]
+                encodeJob = encodeWorker.submit {
+                    encoder.add(GradedFrame(pixels, width, height, 0))
+                }
+                more = decodeJob.get()
                 written += 1
-                if (!hasNext) break
-                val swap = current
-                current = next
-                next = swap
                 index += 1
             }
+            encodeJob?.get()
             written > 0 && encoder.finish()
         } catch (_: Exception) {
             dest.delete()
             false
         } finally {
-            worker.shutdownNow()
+            decodeWorker.shutdownNow()
+            encodeWorker.shutdownNow()
             decoder.close()
         }
     }
@@ -73,7 +79,7 @@ internal object FineTuneVideo {
         source: File,
         dest: File,
         strength: FineTuneStrength,
-        onProgress: (String) -> Unit,
+        onProgress: (FineTuneProgress) -> Unit,
         pace: () -> Unit,
     ): Boolean {
         val retriever = MediaMetadataRetriever()
@@ -90,7 +96,7 @@ internal object FineTuneVideo {
             var scratch: FineTuneScratch? = null
             var written = 0
             for (index in 0 until count) {
-                onProgress("Tuning frame ${index + 1} of $count")
+                onProgress(FineTuneProgress("Tuning frame ${index + 1} of $count", index + 1, count))
                 pace()
                 val frame = retriever.getFrameAtIndex(index) ?: continue
                 val even = evenBitmap(frame)

@@ -47,6 +47,17 @@ data class FineTuneExport(
     val message: String,
 )
 
+data class FineTuneProgress(
+    val note: String,
+    val frame: Int = 0,
+    val total: Int = 0,
+)
+
+data class TimelapseTuneHint(
+    val frames: Int,
+    val estimateMs: Long,
+)
+
 /**
  * Finds a session's gallery and session files, builds a small preview, and writes a tuned copy.
  * Capture itself is left alone.
@@ -96,7 +107,7 @@ class FineTuneEngine(
         strength: FineTuneStrength,
         camera: CameraCapability?,
         deviceRotation: Int,
-        onProgress: (String) -> Unit = {},
+        onProgress: (FineTuneProgress) -> Unit = {},
     ): FineTuneExport {
         val gallery = GalleryLocation.sanitize(galleryPath)
         val tag = strength.name.lowercase()
@@ -134,9 +145,9 @@ class FineTuneEngine(
         gallery: String,
         tag: String,
         strength: FineTuneStrength,
-        onProgress: (String) -> Unit,
+        onProgress: (FineTuneProgress) -> Unit,
     ): FineTuneExport {
-        onProgress("Tuning the photo")
+        onProgress(FineTuneProgress("Tuning the photo"))
         val source = photoFile(sessionId, gallery) ?: return FineTuneExport(emptyList(), "This session has no photo to tune.")
         val bitmap = BitmapFactory.decodeFile(source.absolutePath)
             ?: return FineTuneExport(emptyList(), "The photo could not be opened.")
@@ -162,16 +173,16 @@ class FineTuneEngine(
         strength: FineTuneStrength,
         camera: CameraCapability?,
         deviceRotation: Int,
-        onProgress: (String) -> Unit,
+        onProgress: (FineTuneProgress) -> Unit,
     ): FineTuneExport {
-        onProgress("Tuning the stacked RAW")
+        onProgress(FineTuneProgress("Tuning the stacked RAW"))
         val stack = readStack(sessionId) ?: return FineTuneExport(emptyList(), "This session has no stacked RAW to tune.")
         fineTuneBayer(stack.samples, stack.width, stack.height, strength)
         val dng = writeDng(sessionId, stack.samples, stack.width, stack.height, camera, "MeteorCam tuned RAW $sessionId $tag")
             ?: return FineTuneExport(emptyList(), "The tuned RAW could not be written.")
         val savedRaw = GalleryStore(context).publishRaw(gallery, "${sessionId}_$tag.dng", dng)
         dng.delete()
-        onProgress("Writing the preview")
+        onProgress(FineTuneProgress("Writing the preview"))
         val preview = gradeToJpeg(sessionId, stack.samples, stack.width, stack.height, camera, deviceRotation)
         val savedJpeg = preview?.let { GalleryStore(context).publishJpeg(gallery, "${sessionId}_${tag}_raw.jpg", it) }
         val saved = listOfNotNull(savedRaw, savedJpeg)
@@ -187,15 +198,30 @@ class FineTuneEngine(
         gallery: String,
         tag: String,
         strength: FineTuneStrength,
-        onProgress: (String) -> Unit,
+        onProgress: (FineTuneProgress) -> Unit,
     ): FineTuneExport {
         val source = timelapseFile(sessionId, gallery)
             ?: return FineTuneExport(emptyList(), "This session has no timelapse to tune.")
         val tmp = File(context.cacheDir, "${sessionId}_$tag.mp4")
-        val ok = FineTuneVideo.tune(source, tmp, strength, onProgress, pace = { paceForHeat() })
+        val started = System.nanoTime()
+        var frames = 0
+        val ok = FineTuneVideo.tune(
+            source,
+            tmp,
+            strength,
+            onProgress = { progress ->
+                frames = progress.total.coerceAtLeast(frames)
+                onProgress(progress)
+            },
+            pace = { paceForHeat() },
+        )
         if (!ok) {
             tmp.delete()
             return FineTuneExport(emptyList(), "The tuned timelapse could not be written.")
+        }
+        if (frames > 0) {
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            rememberMsPerFrame((elapsedMs / frames).coerceAtLeast(80L))
         }
         val saved = GalleryStore(context).publishVideo(gallery, "${sessionId}_$tag.mp4", tmp)
         tmp.delete()
@@ -204,6 +230,13 @@ class FineTuneEngine(
         } else {
             FineTuneExport(listOf(saved), "Saved $saved")
         }
+    }
+
+    fun timelapseHint(sessionId: String, galleryPath: String): TimelapseTuneHint? {
+        val file = timelapseFile(sessionId, GalleryLocation.sanitize(galleryPath)) ?: return null
+        val frames = frameCountOf(file) ?: return null
+        if (frames <= 0) return null
+        return TimelapseTuneHint(frames, frames * msPerFrame())
     }
 
     private fun loadPreviewSource(
@@ -332,6 +365,37 @@ class FineTuneEngine(
         }
     }
 
+    private fun frameCountOf(file: File): Int? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+                ?: run {
+                    val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        ?: return null
+                    val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                        ?: 24f
+                    ((durationMs * fps) / 1000f).toInt().takeIf { it > 0 }
+                }
+        } catch (_: Exception) {
+            null
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun msPerFrame(): Long {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_MS_PER_FRAME, DEFAULT_MS_PER_FRAME)
+        return stored.coerceIn(80L, 2_000L)
+    }
+
+    private fun rememberMsPerFrame(value: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_MS_PER_FRAME, value.coerceIn(80L, 2_000L))
+            .apply()
+    }
+
     private fun paceForHeat() {
         val status = context.getSystemService(PowerManager::class.java)?.currentThermalStatus ?: return
         val waitMs = when {
@@ -413,4 +477,10 @@ class FineTuneEngine(
             bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
             stream.toByteArray()
         }
+
+    companion object {
+        private const val PREFS = "meteorcam_fine_tune"
+        private const val KEY_MS_PER_FRAME = "ms_per_frame"
+        private const val DEFAULT_MS_PER_FRAME = 320L
+    }
 }

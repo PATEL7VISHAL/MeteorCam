@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,7 +36,9 @@ import com.meteorcam.app.ui.camera.RunPill
 import com.meteorcam.camera.capture.CaptureCoordinator
 import com.meteorcam.camera.finetune.FineTuneSource
 import com.meteorcam.camera.finetune.SessionMedia
+import com.meteorcam.camera.finetune.TimelapseTuneHint
 import com.meteorcam.session.stack.FineTuneStrength
+import kotlinx.coroutines.delay
 
 @Composable
 fun FineTuneDialog(
@@ -52,6 +55,12 @@ fun FineTuneDialog(
     var loading by remember { mutableStateOf(true) }
     var exporting by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    var hint by remember { mutableStateOf<TimelapseTuneHint?>(null) }
+    var frame by remember { mutableStateOf(0) }
+    var total by remember { mutableStateOf(0) }
+    var startedAt by remember { mutableLongStateOf(0L) }
+    var shownElapsed by remember { mutableLongStateOf(0L) }
+    var shownLeft by remember { mutableStateOf<Long?>(null) }
     val busy = loading || exporting
 
     LaunchedEffect(sessionId, source, strength) {
@@ -60,6 +69,27 @@ fun FineTuneDialog(
         preview = coordinator.fineTunePreview(sessionId, source, strength)
         loading = false
         if (preview == null) status = "This preview could not be built."
+    }
+
+    LaunchedEffect(sessionId, source, media.timelapse) {
+        hint = if (source == FineTuneSource.TIMELAPSE && media.timelapse) {
+            coordinator.fineTuneTimelapseHint(sessionId)
+        } else {
+            null
+        }
+    }
+
+    LaunchedEffect(exporting) {
+        if (!exporting) return@LaunchedEffect
+        startedAt = System.currentTimeMillis()
+        shownElapsed = 0L
+        shownLeft = hint?.estimateMs
+        while (exporting) {
+            delay(1000)
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+            shownElapsed = elapsed
+            shownLeft = remainingMs(elapsed, frame, total, hint?.estimateMs)
+        }
     }
 
     Dialog(
@@ -138,11 +168,29 @@ fun FineTuneDialog(
                         "The preview is the first video frame. Export uses a lighter clean on every frame so a long clip finishes without cooking the phone.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    val readyHint = hint
+                    if (!exporting && readyHint != null) {
+                        Text(
+                            "${readyHint.frames} frames · about ${formatTuneTime(readyHint.estimateMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                if (exporting && source == FineTuneSource.TIMELAPSE && startedAt > 0L) {
+                    Text(
+                        "Elapsed ${formatTuneTime(shownElapsed)}" +
+                            (shownLeft?.let { " · about ${formatTuneTime(it)} left" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 Button(
                     onClick = {
                         exporting = true
+                        frame = 0
+                        total = hint?.frames ?: 0
+                        shownElapsed = 0L
+                        shownLeft = hint?.estimateMs
                         status = "Exporting"
                     },
                     enabled = !busy && preview != null,
@@ -154,10 +202,37 @@ fun FineTuneDialog(
 
     LaunchedEffect(exporting) {
         if (!exporting) return@LaunchedEffect
-        val result = coordinator.exportFineTune(sessionId, source, strength) { note ->
-            status = note
+        val result = coordinator.exportFineTune(sessionId, source, strength) { progress ->
+            status = progress.note
+            if (progress.total > 0) {
+                frame = progress.frame
+                total = progress.total
+            }
         }
         status = result.message
         exporting = false
+        if (source == FineTuneSource.TIMELAPSE) {
+            hint = coordinator.fineTuneTimelapseHint(sessionId)
+        }
+    }
+}
+
+private fun remainingMs(elapsed: Long, frame: Int, total: Int, estimateMs: Long?): Long? {
+    val fromHint = estimateMs?.let { (it - elapsed).coerceAtLeast(0L) }
+    // The first seconds include decoder and encoder startup, so keep the opening estimate steady.
+    if (elapsed < 3000L || frame < 4 || total <= 0) return fromHint
+    val done = frame.coerceAtMost(total)
+    val measured = ((total - done) * elapsed.toDouble() / done).toLong().coerceAtLeast(0L)
+    return if (fromHint == null) measured else ((measured * 2L) + fromHint) / 3L
+}
+
+private fun formatTuneTime(ms: Long): String {
+    val totalSec = ((ms + 500L) / 1000L).coerceAtLeast(0L)
+    val minutes = totalSec / 60L
+    val seconds = totalSec % 60L
+    return when {
+        minutes <= 0L -> "$seconds s"
+        seconds == 0L -> "$minutes min"
+        else -> "$minutes min $seconds s"
     }
 }

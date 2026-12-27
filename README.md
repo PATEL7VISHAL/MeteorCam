@@ -145,7 +145,7 @@ The session results include:
 
 A frame can be excluded from stacking when its stars cannot be aligned reliably with the other frames. This does not necessarily mean that the frame is lost from the timelapse.
 
-The Photos screen lists saved sessions and their reports. Open Fine-tune on a session to preview Soft, Balanced, or Strong, then export a new copy.
+The Photos screen lists saved sessions and their reports. Open Fine-tune on a session to preview Soft, Balanced, or Strong, then export a new copy. A timelapse export shows an estimate first, then elapsed time and time left.
 
 ## Why this exists
 

@@ -481,11 +481,17 @@ class CaptureCoordinator(private val context: Context) {
         )
     }
 
+    suspend fun fineTuneTimelapseHint(sessionId: String): com.meteorcam.camera.finetune.TimelapseTuneHint? =
+        withContext(Dispatchers.IO) {
+            com.meteorcam.camera.finetune.FineTuneEngine(context, store)
+                .timelapseHint(sessionId, _settings.value.galleryRelativePath)
+        }
+
     suspend fun exportFineTune(
         sessionId: String,
         source: com.meteorcam.camera.finetune.FineTuneSource,
         strength: com.meteorcam.session.stack.FineTuneStrength,
-        onProgress: (String) -> Unit = {},
+        onProgress: (com.meteorcam.camera.finetune.FineTuneProgress) -> Unit = {},
     ): com.meteorcam.camera.finetune.FineTuneExport = withContext(Dispatchers.IO) {
         if (_capture.value.phase == EnginePhase.CAPTURING) {
             return@withContext com.meteorcam.camera.finetune.FineTuneExport(
