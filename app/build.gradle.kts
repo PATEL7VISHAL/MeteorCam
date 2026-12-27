@@ -14,8 +14,8 @@ android {
         applicationId = "com.meteorcam.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 37
-        versionName = "0.0.42-beta"
+        versionCode = 38
+        versionName = "0.0.50-beta"
     }
     buildTypes {
         debug {
@@ -41,7 +41,7 @@ android {
     androidComponents {
         onVariants { variant ->
             variant.outputs.forEach { output ->
-                // 0.0.42-beta-debug.apk / 0.0.42-beta-release.apk, from versionName plus the build type suffix.
+                // 0.0.50-beta-debug.apk / 0.0.50-beta-release.apk, from versionName plus the build type suffix.
                 output.outputFileName.set(output.versionName.map { "$it.apk" })
             }
         }

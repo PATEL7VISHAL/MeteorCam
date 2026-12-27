@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.42-beta
+## 0.0.50-beta
 
 - Photos can fine-tune a saved photo, stacked RAW, or timelapse at Soft, Balanced, or Strong. Soft clears cloud-like sky blotches and keeps compact stars sharp. Balanced lifts the sky a little and clears more grain. Strong makes the smoothest sky and drops small noise dots.
 - Timelapse fine-tune uses a lighter per-frame clean, sequential decode, and a pause when the phone is already warm, so a long clip finishes in less time.
