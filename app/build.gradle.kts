@@ -41,8 +41,8 @@ android {
     androidComponents {
         onVariants { variant ->
             variant.outputs.forEach { output ->
-                // 0.0.50-beta-debug.apk / 0.0.50-beta-release.apk, from versionName plus the build type suffix.
-                output.outputFileName.set(output.versionName.map { "$it.apk" })
+                // MeteorCam_v0.0.50-beta-debug.apk / MeteorCam_v0.0.50-beta-release.apk
+                output.outputFileName.set(output.versionName.map { "MeteorCam_v$it.apk" })
             }
         }
     }
