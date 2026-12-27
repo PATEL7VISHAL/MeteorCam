@@ -362,7 +362,7 @@ class CaptureCoordinator(private val context: Context) {
                         cfa = camera?.colorFilterArrangement,
                         blackLevel = com.meteorcam.session.stack.blackLevelOf(camera?.blackLevelPattern),
                         whiteLevel = camera?.whiteLevel ?: 65535,
-                        cameraModel = camera?.cameraId ?: dark.cameraId,
+                        cameraModel = "MeteorCam",
                         description = "MeteorCam master dark ${dark.id}",
                     )
                 }

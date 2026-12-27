@@ -589,6 +589,8 @@ class StackMathTest {
         assertEquals('I'.code.toByte(), bytes[0])
         assertEquals('I'.code.toByte(), bytes[1])
         assertTrue(bytes.size > 8 + 2 * 2 * 2)
+        assertTrue(dngHasTag(bytes, 274))
+        assertTrue(dngHasTag(bytes, 50728))
         val wide = ByteArrayOutputStream()
         com.meteorcam.session.stack.writeBayerDng(
             output = wide,
@@ -607,6 +609,20 @@ class StackMathTest {
         assertEquals(1.5f, read!![0], 0.001f)
         assertEquals(-2f, read[1], 0.001f)
         assertEquals(1023f, read[2], 0.001f)
+    }
+
+    private fun dngHasTag(bytes: ByteArray, tag: Int): Boolean {
+        val ifd = (bytes[4].toInt() and 0xFF) or
+            ((bytes[5].toInt() and 0xFF) shl 8) or
+            ((bytes[6].toInt() and 0xFF) shl 16) or
+            ((bytes[7].toInt() and 0xFF) shl 24)
+        val count = (bytes[ifd].toInt() and 0xFF) or ((bytes[ifd + 1].toInt() and 0xFF) shl 8)
+        for (index in 0 until count) {
+            val offset = ifd + 2 + index * 12
+            val id = (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+            if (id == tag) return true
+        }
+        return false
     }
 
     private fun field(width: Int, height: Int, stars: List<Pair<Int, Int>>): ShortArray {

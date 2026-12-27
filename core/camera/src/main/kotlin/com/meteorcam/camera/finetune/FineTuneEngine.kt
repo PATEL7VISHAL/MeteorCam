@@ -338,6 +338,7 @@ class FineTuneEngine(
         description: String,
     ): File? {
         val tmp = File(context.cacheDir, "$sessionId-stack.dng")
+        val darkSubtracted = store.readStackRecord(store.sessionsDir.resolve(sessionId))?.darkSubtracted == true
         return try {
             tmp.outputStream().use { output ->
                 writeBayerDng(
@@ -346,9 +347,9 @@ class FineTuneEngine(
                     width = width,
                     height = height,
                     cfa = camera?.colorFilterArrangement,
-                    blackLevel = blackLevelOf(camera?.blackLevelPattern),
+                    blackLevel = if (darkSubtracted) 0f else blackLevelOf(camera?.blackLevelPattern),
                     whiteLevel = camera?.whiteLevel ?: 65535,
-                    cameraModel = camera?.cameraId ?: "MeteorCam",
+                    cameraModel = "MeteorCam",
                     description = description,
                 )
             }

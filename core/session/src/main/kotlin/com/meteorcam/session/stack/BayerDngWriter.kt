@@ -19,6 +19,7 @@ fun writeBayerDng(
     whiteLevel: Int,
     cameraModel: String,
     description: String,
+    orientation: Int = 1,
 ) {
     require(width > 0 && height > 0 && samples.size >= width * height)
     val white = whiteLevel.coerceIn(1, 65535)
@@ -36,6 +37,7 @@ fun writeBayerDng(
     tags += TiffTag.ascii(271, "MeteorCam")
     tags += TiffTag.ascii(272, model)
     tags += TiffTag.long(273, 0) // StripOffsets, filled after the directory size is known
+    tags += TiffTag.short(274, orientation.coerceIn(1, 8))
     tags += TiffTag.short(277, 1)
     tags += TiffTag.long(278, height)
     tags += TiffTag.long(279, pixelBytes)
@@ -50,9 +52,11 @@ fun writeBayerDng(
     tags += TiffTag.bytes(50706, byteArrayOf(1, 4, 0, 0))
     tags += TiffTag.bytes(50707, byteArrayOf(1, 1, 0, 0))
     tags += TiffTag.ascii(50708, model)
+    tags += TiffTag.bytes(50710, byteArrayOf(0, 1, 2))
     tags += TiffTag.short(50714, blackLevel.roundToInt().coerceIn(0, 65535))
     tags += TiffTag.long(50717, white)
     tags += TiffTag.srationalMatrix(50721)
+    tags += TiffTag.rationals(50728, intArrayOf(1, 1, 1, 1, 1, 1))
     tags += TiffTag.short(50778, 21)
     tags.sortBy { it.id }
 
@@ -145,6 +149,12 @@ private class TiffTag(
             val bytes = ByteArray(8)
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(num).putInt(den)
             return TiffTag(id, 5, 1, bytes)
+        }
+        fun rationals(id: Int, numDen: IntArray): TiffTag {
+            val bytes = ByteArray(numDen.size * 4)
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (value in numDen) buf.putInt(value)
+            return TiffTag(id, 5, numDen.size / 2, bytes)
         }
         fun ascii(id: Int, text: String): TiffTag {
             val bytes = (text + "\u0000").toByteArray(Charsets.US_ASCII)
