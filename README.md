@@ -1,4 +1,10 @@
-# MeteorCam
+<div align="center">
+  <img src="docs/assets/meteorcam-icon.svg" alt="MeteorCam Logo" width="160" height="160" />
+  <h1>MeteorCam</h1>
+  <p><strong>Capture, calibrate, and stack night-sky photos & timelapses on Android.</strong></p>
+</div>
+
+---
 
 MeteorCam is an Android app for capturing night-sky photos and timelapses using a phone camera.
 
