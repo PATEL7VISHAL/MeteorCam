@@ -37,6 +37,10 @@ internal class StackWorker(
     private val started = AtomicBoolean(false)
     private val joined = AtomicBoolean(false)
     private val thread = Thread(::loop, "meteorcam-stack")
+    private val detectPool = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "meteorcam-detect").apply { isDaemon = true }
+    }
+    private val detectJobs = java.util.IdentityHashMap<ShortArray, java.util.concurrent.Future<List<com.meteorcam.session.stack.Star>>>()
     private val freeSamples = ArrayDeque<ShortArray>()
     private val sampleRefs = java.util.IdentityHashMap<ShortArray, Int>()
     private val timelapse = if (makeFrame != null && encodeFrame != null) {
@@ -101,6 +105,14 @@ internal class StackWorker(
     fun offer(samples: ShortArray, waitMs: Long = 0L): Boolean {
         if (closed.get() || !buffer.offer(samples, waitMs)) return false
         retainSamples(samples, 1)
+        val target = stack
+        if (align && target != null) {
+            synchronized(detectJobs) {
+                detectJobs[samples] = detectPool.submit<List<com.meteorcam.session.stack.Star>> {
+                    target.detectFrame(samples, dark)
+                }
+            }
+        }
         return true
     }
 
@@ -122,7 +134,10 @@ internal class StackWorker(
             workerErrors += 1
             return stack ?: RunningStack(0, 0)
         }
+        detectPool.shutdownNow()
+        synchronized(detectJobs) { detectJobs.clear() }
         clearSamplePool()
+        stack?.bakeToFirstFrame()
         stack?.releaseWorkingBuffers()
         workspace?.release()
         // Drop the video planes here. The still preview needs that heap.
@@ -155,39 +170,35 @@ internal class StackWorker(
     }
 
     private fun accept(frame: ShortArray) {
-        // Hand the frame to the video first. If the grader is briefly busy, stack this frame and try the video again
-        // before the RAW copy is released. A meteor frame stays in the video whenever that second try finds room.
-        // The video reference has to exist before the grader can see the frame. Otherwise the
-        // grader can finish and recycle the RAW copy while the stack is still reading it.
-        var handedToVideo = false
-        if (timelapse != null) {
-            retainSamples(frame, 1)
-            handedToVideo = timelapse.offer(frame, if (stack != null) 40L else 5_000L)
-            if (!handedToVideo) releaseSamples(frame)
-        }
         val target = stack
-        if (target == null) {
-            if (!handedToVideo && timelapse != null) timelapse.noteDropped()
-            releaseSamples(frame)
-            return
-        }
-        try {
-            val result = target.add(frame, dark, align)
-            if (!result.integrated) alignmentSkips += 1
-        } catch (error: Throwable) {
-            workerErrors += 1
-            android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
-        } finally {
-            if (!handedToVideo && timelapse != null) {
-                retainSamples(frame, 1)
-                handedToVideo = timelapse.offer(frame, 400L)
-                if (!handedToVideo) {
-                    releaseSamples(frame)
-                    timelapse.noteDropped()
+        if (target != null) {
+            val stars = synchronized(detectJobs) { detectJobs.remove(frame) }?.let { job ->
+                try {
+                    job.get()
+                } catch (_: Throwable) {
+                    null
                 }
             }
-            releaseSamples(frame)
+            try {
+                val result = target.add(frame, dark, align, stars)
+                if (!result.integrated) alignmentSkips += 1
+            } catch (error: Throwable) {
+                workerErrors += 1
+                android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
+            }
         }
+        // Stack first so the sky-turn resample is not sharing cores with the video grade.
+        // The video still gets this RAW copy afterwards; a meteor frame is not dropped from the clip.
+        if (timelapse != null) {
+            retainSamples(frame, 1)
+            val handedToVideo = timelapse.offer(frame, if (target != null) 40L else 5_000L) ||
+                timelapse.offer(frame, 400L)
+            if (!handedToVideo) {
+                releaseSamples(frame)
+                timelapse.noteDropped()
+            }
+        }
+        releaseSamples(frame)
     }
 }
 

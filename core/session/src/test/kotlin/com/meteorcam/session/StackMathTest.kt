@@ -328,6 +328,52 @@ class StackMathTest {
     }
 
     @Test
+    fun aShortShutterSkyTurnStaysAPointOnTheEdge() {
+        val width = 1280
+        val height = 960
+        val origin = listOf(
+            80f to 70f, 1180f to 90f, 90f to 880f, 1170f to 860f,
+            640f to 480f, 300f to 240f, 980f to 700f, 200f to 500f, 1000f to 300f,
+        )
+        val stack = RunningStack(width, height, applyRotation = true, nearestTurn = true)
+        fun frame(angle: Float, shiftX: Float, shiftY: Float): ShortArray {
+            val samples = ShortArray(width * height) { 18 }
+            for ((x, y) in origin) {
+                val dx = x - 640f
+                val dy = y - 480f
+                val cx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 640f + shiftX
+                val cy = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 480f + shiftY
+                val x0 = cx.toInt()
+                val y0 = cy.toInt()
+                for (yy in (y0 - 2)..(y0 + 2)) {
+                    for (xx in (x0 - 2)..(x0 + 2)) {
+                        if (xx !in 0 until width || yy !in 0 until height) continue
+                        val ddx = xx - cx
+                        val ddy = yy - cy
+                        val value = (18 + 140 * kotlin.math.exp((-0.5f * (ddx * ddx + ddy * ddy)).toDouble())).toInt()
+                        val index = yy * width + xx
+                        if (value > samples[index]) samples[index] = value.toShort()
+                    }
+                }
+            }
+            return samples
+        }
+        assertTrue(stack.add(frame(0f, 0f, 0f), dark = null, align = true).integrated)
+        for (step in 1..160) {
+            val angle = Math.toRadians(step * 0.28 / 160.0).toFloat()
+            assertTrue(stack.add(frame(angle, step * 0.04f, step * 0.025f), dark = null, align = true).integrated)
+        }
+        stack.bakeToFirstFrame()
+        val star = 70 * width + 80
+        val trail = 78 * width + 90
+        assertTrue("integrated ${stack.integrated}", stack.integrated >= 150)
+        assertTrue("edge star ${stack.mean[star]}", stack.mean[star] > 50f)
+        assertTrue("trail ${stack.mean[trail]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trail] + 20f)
+        assertTrue("mean rotates ${stack.rotatedFrames} of ${stack.integrated}", stack.rotatedFrames in 1 until stack.integrated / 2)
+        assertEquals(Math.toRadians(0.28).toFloat(), stack.skyTurnRadians, Math.toRadians(0.08).toFloat())
+    }
+
+    @Test
     fun aFaintLongSkyTurnStaysAPointOnTheEdge() {
         val width = 320
         val height = 240

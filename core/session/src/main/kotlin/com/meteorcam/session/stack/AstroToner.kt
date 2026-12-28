@@ -1118,12 +1118,16 @@ private fun boxBlur(plane: FloatArray, scratch: FloatArray, width: Int, height: 
 
 /** Runs [body] over row ranges on the common pool. Small images run inline. */
 fun parallelRows(height: Int, body: (Int, Int) -> Unit) {
+    parallelRows(height, 4, body)
+}
+
+/** [workers] is capped by the phone. The video grade stays on the default four so capture still has room. */
+fun parallelRows(height: Int, workers: Int, body: (Int, Int) -> Unit) {
     if (height < 64) {
         body(0, height)
         return
     }
-    // The stack and the video grade at the same time. Four workers leave room for both instead of oversubscribing the phone.
-    val chunks = max(2, min(4, Runtime.getRuntime().availableProcessors()))
+    val chunks = max(2, min(workers, Runtime.getRuntime().availableProcessors()))
     val per = (height + chunks - 1) / chunks
     IntStream.range(0, chunks).parallel().forEach { chunk ->
         val start = chunk * per
