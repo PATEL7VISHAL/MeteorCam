@@ -20,7 +20,7 @@ const val MAX_ALIGNMENT_SHIFT_PX = 600
  * A meteor at a short shutter often crosses several frames. This long a gap is still stacked at the
  * last good shift. A longer gap is left out so clouds do not smear the stars.
  */
-const val METEOR_HOLD_SECONDS = 15.0
+const val METEOR_HOLD_SECONDS = 10.0
 
 fun unalignedKeepFrames(exposureNs: Long?): Int {
     val seconds = (exposureNs ?: 0L) / 1_000_000_000.0
@@ -101,6 +101,15 @@ data class DarkQuality(
             score >= 30 -> "Weak"
             else -> "Bad"
         }
+
+    fun noteWithFrames(frameCount: Int): String {
+        val frames = when {
+            frameCount <= 4 -> "$frameCount frames, short dark"
+            frameCount < 16 -> "$frameCount frames"
+            else -> "$frameCount frames, steadier dark"
+        }
+        return "$label · $frames"
+    }
 }
 
 fun measureDarkQuality(
@@ -238,6 +247,9 @@ class RunningStack(
     private var hot: HotMask? = null
     private var starBins: IntArray? = null
     private var starScratch: IntArray? = null
+    private var previousStars: List<Star>? = null
+    private var previousStarShiftX = 0f
+    private var previousStarShiftY = 0f
 
     /**
      * Pixels whose dark level stands out from their same-colour neighbours. Their dark estimate is never exact,
@@ -274,6 +286,9 @@ class RunningStack(
         hotFor = null
         starBins = null
         starScratch = null
+        previousStars = null
+        previousStarShiftX = 0f
+        previousStarShiftY = 0f
         referenceStars = null
         rowPool.shutdownNow()
     }
@@ -352,7 +367,7 @@ class RunningStack(
             return AddResult(true, 0, 0, null)
         }
         val hotMask = if (dark != null && dark.size == pixels) hotPixels(dark) else null
-        val stars = detectStars(
+        val detected = detectStars(
             samples,
             width,
             height,
@@ -361,6 +376,17 @@ class RunningStack(
             scratchOut = starScratch(),
             hot = hotMask,
         )
+        val skyMoved = if (previousStars != null) {
+            hypot(lastShiftX - previousStarShiftX, lastShiftY - previousStarShiftY)
+        } else {
+            0f
+        }
+        val stars = keepSkyStars(detected, previousStars, skyMoved)
+        if (previousStars == null || skyMoved >= 1.5f) {
+            previousStars = detected
+            previousStarShiftX = lastShiftX
+            previousStarShiftY = lastShiftY
+        }
         if (!anchored) {
             if (stars.size < 3) {
                 // Keep a fallback mean in case the run never locks. A later lock drops these frames
@@ -854,7 +880,7 @@ fun detectStars(
                 }
                 if (!brightest) break
             }
-            if (brightest) {
+            if (brightest && standsOutLocally(bins, binsWide, binsHigh, binX, binY, value)) {
                 val coarseX = binX * bin + bin / 2
                 val coarseY = binY * bin + bin / 2
                 val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
@@ -1108,7 +1134,32 @@ fun translation(
     // Four peaks are preferred. Three agreeing peaks still fix a shift on a short, faint frame.
     val needed = if (shiftsX.size >= 4) 4 else 3
     if (agreeing < needed) return null
+    if (!pairDistancesAgree(matches, medianX, medianY)) return null
     return medianX to medianY
+}
+
+/**
+ * A real sky shift keeps the distances between stars. A false match can agree on a
+ * median and still stretch those distances.
+ */
+private fun pairDistancesAgree(matches: List<StarMatch>, shiftX: Float, shiftY: Float): Boolean {
+    if (matches.size < 3) return false
+    var pairs = 0
+    var agree = 0
+    for (i in matches.indices) {
+        val a = matches[i]
+        if (abs(a.dx - shiftX) > 2.5f || abs(a.dy - shiftY) > 2.5f) continue
+        for (j in i + 1 until matches.size) {
+            val b = matches[j]
+            if (abs(b.dx - shiftX) > 2.5f || abs(b.dy - shiftY) > 2.5f) continue
+            pairs += 1
+            val refD = hypot(a.ref.x - b.ref.x, a.ref.y - b.ref.y)
+            val curD = hypot(a.cur.x - b.cur.x, a.cur.y - b.cur.y)
+            if (abs(refD - curD) <= 4f) agree += 1
+        }
+    }
+    if (pairs < 2) return matches.size >= 3
+    return agree >= max(2, (pairs + 1) / 2)
 }
 
 private class StarMatch(val ref: Star, val cur: Star, val dx: Float, val dy: Float, val distance: Float)
@@ -1173,21 +1224,64 @@ private fun uniqueStarMatches(
 }
 
 /**
- * Star floor from the quieter bins. The top of the histogram holds stars and any bright
- * object in the frame, so it is a poor noise estimate. A short exposure still has to
- * clear this floor, including when the sky itself is brighter.
+ * Candidate floor from the darker bins. A bright side of the sky can sit on the
+ * median, and that must not hide a faint star on the dark side. Each candidate
+ * still has to stand out from the bins around it.
  */
 internal fun starBinThreshold(bins: IntArray, scratch: IntArray): Double? {
     if (bins.isEmpty() || scratch.size < bins.size) return null
     var brightestBin = 0
     for (value in bins) if (value > brightestBin) brightestBin = value
     System.arraycopy(bins, 0, scratch, 0, bins.size)
-    val medianBin = selectKth(scratch, bins.size / 2)
-    System.arraycopy(bins, 0, scratch, 0, bins.size)
-    val quiet = selectKth(scratch, bins.size * 7 / 10)
-    val noise = (quiet - medianBin).coerceAtLeast(1)
-    if (brightestBin < medianBin + noise * 8) return null
-    return medianBin + noise * 5.0
+    val darkSky = selectKth(scratch, bins.size * 2 / 5)
+    if (brightestBin < darkSky + 8) return null
+    return darkSky + 4.0
+}
+
+/**
+ * A peak must stand out from the bins around it. A bright side of the sky then
+ * cannot set the floor for a dark side, and a faint star on the dark side can stay.
+ */
+internal fun standsOutLocally(
+    bins: IntArray,
+    binsWide: Int,
+    binsHigh: Int,
+    binX: Int,
+    binY: Int,
+    value: Int,
+): Boolean {
+    val radius = 3
+    val sample = IntArray((radius * 2 + 1) * (radius * 2 + 1))
+    var n = 0
+    for (y in (binY - radius)..(binY + radius)) {
+        if (y !in 0 until binsHigh) continue
+        val row = y * binsWide
+        for (x in (binX - radius)..(binX + radius)) {
+            if (x !in 0 until binsWide) continue
+            if (x == binX && y == binY) continue
+            sample[n++] = bins[row + x]
+        }
+    }
+    if (n < 4) return true
+    val local = selectKth(sample, n / 2)
+    var spread = 0
+    for (i in 0 until n) spread += abs(sample[i] - local)
+    val noise = (spread / n).coerceAtLeast(1)
+    return value >= local + noise * 3
+}
+
+/**
+ * After the sky has moved since the last star snapshot, a point that stayed on the
+ * same sensor pixel is treated as a stuck pixel. Stars that moved with the sky stay.
+ * A new point is kept, because a faint star can blink. The list is left alone if
+ * dropping the stuck points would leave fewer than three stars.
+ */
+internal fun keepSkyStars(current: List<Star>, previous: List<Star>?, skyMovedPx: Float): List<Star> {
+    if (previous.isNullOrEmpty() || current.size < 3 || skyMovedPx < 1.5f) return current
+    val kept = current.filter { star ->
+        previous.none { old -> hypot(star.x - old.x, star.y - old.y) <= 1.0f }
+    }
+    return if (kept.size >= 3) kept else current
 }
 
 /** Turns [stars] back by [angle] around the frame centre so a later translation match sees an untilted field. */

@@ -18,3 +18,4 @@
 - The still pulls star wings back toward the sky, sharpens star cores, and blurs blotchy sky grain. Optical and video stabilisation stay off. The still stays the full sensor frame.
 - A short timelapse plays at 10 frames a second, holds later frames on the first sky level, and writes BT.709 limited-range video.
 - Star lock waits for the first frame with enough stars, skips hot pixels and lone bright dots, and matches each reference star only once. A dark with a light leak or a bright rim is not subtracted. Fine-tune marks stars before it removes noise dots.
+- Star detection uses the darker sky as the candidate floor, then keeps a peak only when it stands out from the bins around it. A stuck pixel is dropped after the sky has moved. Star pairs must keep their distances. A meteor hold lasts about 10 seconds. The dark score shows the frame count. Stacked RAW carries the camera colour matrix when the phone provides one.

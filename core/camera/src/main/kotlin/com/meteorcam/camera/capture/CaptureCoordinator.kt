@@ -364,6 +364,7 @@ class CaptureCoordinator(private val context: Context) {
                         whiteLevel = camera?.whiteLevel ?: 65535,
                         cameraModel = "MeteorCam",
                         description = "MeteorCam master dark ${dark.id}",
+                        colorMatrix = camera?.colorMatrix.orEmpty(),
                     )
                 }
                 val saved = GalleryStore(context).publishRaw(

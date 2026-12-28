@@ -981,7 +981,7 @@ class CameraEngine(
                 )
                 val rated = record.copy(
                     qualityScore = quality.score,
-                    qualityNote = quality.label,
+                    qualityNote = quality.noteWithFrames(stack.integrated),
                 )
                 store.writeDarkRecord(darkDir, rated)
                 notes += "Master dark ${rated.id} saved from ${stack.integrated} frames at ${rated.width}x${rated.height}."

@@ -290,6 +290,8 @@ data class CameraCapability(
     val colorFilterArrangement: String? = null,
     val whiteLevel: Int? = null,
     val blackLevelPattern: String? = null,
+    /** ColorMatrix1 as 9 rationals, numerator and denominator interleaved. Empty means identity. */
+    val colorMatrix: List<Int> = emptyList(),
     val timestampSource: String? = null,
     val maxFrameDurationNs: Long? = null,
     val exposureTimeMinNs: Long? = null,

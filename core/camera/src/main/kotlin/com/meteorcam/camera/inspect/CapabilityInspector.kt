@@ -127,6 +127,7 @@ class CapabilityInspector(
             colorFilterArrangement = colorFilterName(chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)),
             whiteLevel = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL),
             blackLevelPattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.toString(),
+            colorMatrix = colorMatrixOf(chars).ifEmpty { base.colorMatrix },
             exposureTimeMinNs = exposure?.lower ?: base.exposureTimeMinNs,
             exposureTimeMaxNs = exposure?.upper ?: base.exposureTimeMaxNs,
             isoMin = iso?.lower ?: base.isoMin,
@@ -226,6 +227,7 @@ class CapabilityInspector(
             colorFilterArrangement = colorFilterName(chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)),
             whiteLevel = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL),
             blackLevelPattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.toString(),
+            colorMatrix = colorMatrixOf(chars),
             timestampSource = timestampSourceName(chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)),
             maxFrameDurationNs = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION),
             exposureTimeMinNs = exposure?.lower,
@@ -417,4 +419,20 @@ class CapabilityInspector(
         info.isMaximumSize
 
     private fun duration(value: Long): Long = if (value < 0) 0 else value
+
+    /** Camera2 ColorMatrix1, stored as numerator and denominator pairs for the DNG writer. */
+    private fun colorMatrixOf(chars: CameraCharacteristics): List<Int> {
+        val transform = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) ?: return emptyList()
+        val out = ArrayList<Int>(18)
+        for (row in 0 until 3) {
+            for (column in 0 until 3) {
+                val value = transform.getElement(column, row)
+                val den = value.denominator
+                if (den == 0) return emptyList()
+                out += value.numerator
+                out += den
+            }
+        }
+        return out
+    }
 }

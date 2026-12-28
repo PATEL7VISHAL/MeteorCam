@@ -539,8 +539,9 @@ class StackMathTest {
 
     @Test
     fun shortShutterKeepsEnoughFramesForAMultiFrameMeteor() {
-        assertEquals(30, com.meteorcam.session.stack.unalignedKeepFrames(500_000_000L))
-        assertEquals(15, com.meteorcam.session.stack.unalignedKeepFrames(1_000_000_000L))
+        assertEquals(20, com.meteorcam.session.stack.unalignedKeepFrames(500_000_000L))
+        assertEquals(10, com.meteorcam.session.stack.unalignedKeepFrames(1_000_000_000L))
+        assertEquals(40, com.meteorcam.session.stack.unalignedKeepFrames(250_000_000L))
         assertEquals(60, com.meteorcam.session.stack.unalignedKeepFrames(100_000_000L))
     }
 
@@ -884,7 +885,22 @@ class StackMathTest {
         assertEquals('I'.code.toByte(), bytes[1])
         assertTrue(bytes.size > 8 + 2 * 2 * 2)
         assertTrue(dngHasTag(bytes, 274))
+        assertTrue(dngHasTag(bytes, 50721))
         assertTrue(dngHasTag(bytes, 50728))
+        val coloured = ByteArrayOutputStream()
+        com.meteorcam.session.stack.writeBayerDng(
+            output = coloured,
+            samples = floatArrayOf(64f, 80f, 90f, 70f),
+            width = 2,
+            height = 2,
+            cfa = "RGGB",
+            blackLevel = 64f,
+            whiteLevel = 1023,
+            cameraModel = "0",
+            description = "MeteorCam master dark Dark_2026_12_23_005",
+            colorMatrix = listOf(2, 1, 0, 1, 0, 1, 0, 1, 1, 1, 2, 1, 0, 1, 0, 1, 0, 1),
+        )
+        assertTrue(dngHasTag(coloured.toByteArray(), 50721))
         val wide = ByteArrayOutputStream()
         com.meteorcam.session.stack.writeBayerDng(
             output = wide,
@@ -1025,6 +1041,69 @@ class StackMathTest {
         val shift = translation(reference, current, 600)!!
         assertEquals(4f, shift.first, 0.6f)
         assertEquals(1f, shift.second, 0.6f)
+    }
+
+    @Test
+    fun aStretchedStarFieldIsNotAcceptedAsAShift() {
+        val reference = listOf(
+            Star(10f, 10f, 1),
+            Star(40f, 10f, 1),
+            Star(10f, 40f, 1),
+            Star(40f, 40f, 1),
+        )
+        val current = listOf(
+            Star(14f, 12f, 1),
+            Star(50f, 12f, 1),
+            Star(14f, 48f, 1),
+            Star(50f, 48f, 1),
+        )
+        assertNull(translation(reference, current, 600))
+    }
+
+    @Test
+    fun aStuckPixelLeavesTheStarListAfterTheSkyMoves() {
+        val previous = listOf(Star(10f, 10f, 1), Star(30f, 12f, 1), Star(14f, 32f, 1), Star(40f, 36f, 1))
+        val current = listOf(
+            Star(10f, 10f, 1),
+            Star(33f, 13f, 1),
+            Star(17f, 33f, 1),
+            Star(43f, 37f, 1),
+        )
+        val kept = com.meteorcam.session.stack.keepSkyStars(current, previous, 3f)
+        assertEquals(3, kept.size)
+        assertTrue(kept.none { it.x == 10f && it.y == 10f })
+    }
+
+    @Test
+    fun aFaintStarOnTheDarkSideStaysAboveTheLocalFloor() {
+        val width = 96
+        val height = 64
+        val samples = ShortArray(width * height) { index ->
+            val x = index % width
+            if (x < 48) 18 else 90
+        }
+        fun putStar(x: Int, y: Int, peak: Int, wing: Int) {
+            samples[y * width + x] = peak.toShort()
+            samples[y * width + x - 1] = wing.toShort()
+            samples[y * width + x + 1] = wing.toShort()
+            samples[(y - 1) * width + x] = wing.toShort()
+            samples[(y + 1) * width + x] = wing.toShort()
+        }
+        putStar(20, 20, 70, 36)
+        putStar(28, 40, 80, 38)
+        putStar(70, 22, 180, 110)
+        putStar(78, 42, 190, 112)
+        val found = detectStars(samples, width, height)
+        assertTrue(found.any { hypot((it.x - 20).toDouble(), (it.y - 20).toDouble()) < 4.0 })
+        assertTrue(found.any { hypot((it.x - 70).toDouble(), (it.y - 22).toDouble()) < 4.0 })
+    }
+
+    @Test
+    fun aShortDarkKeepsItsScoreAndShowsTheFrameCount() {
+        val quality = com.meteorcam.session.stack.measureDarkQuality(FloatArray(64) { 66f }, 64f)
+        assertTrue(quality.score >= 70)
+        assertTrue(quality.noteWithFrames(4).contains("4 frames"))
+        assertTrue(quality.noteWithFrames(20).contains("20 frames"))
     }
 
     private fun field(width: Int, height: Int, stars: List<Pair<Int, Int>>): ShortArray {

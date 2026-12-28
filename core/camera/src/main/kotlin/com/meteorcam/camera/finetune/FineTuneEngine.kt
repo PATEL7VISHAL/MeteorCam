@@ -351,6 +351,7 @@ class FineTuneEngine(
                     whiteLevel = camera?.whiteLevel ?: 65535,
                     cameraModel = "MeteorCam",
                     description = description,
+                    colorMatrix = camera?.colorMatrix.orEmpty(),
                 )
             }
             if (tmp.isFile && tmp.length() > 0L) tmp else null

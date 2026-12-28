@@ -20,6 +20,7 @@ fun writeBayerDng(
     cameraModel: String,
     description: String,
     orientation: Int = 1,
+    colorMatrix: List<Int> = emptyList(),
 ) {
     require(width > 0 && height > 0 && samples.size >= width * height)
     val white = whiteLevel.coerceIn(1, 65535)
@@ -55,7 +56,7 @@ fun writeBayerDng(
     tags += TiffTag.bytes(50710, byteArrayOf(0, 1, 2))
     tags += TiffTag.short(50714, blackLevel.roundToInt().coerceIn(0, 65535))
     tags += TiffTag.long(50717, white)
-    tags += TiffTag.srationalMatrix(50721)
+    tags += TiffTag.srationalMatrix(50721, colorMatrix)
     tags += TiffTag.rationals(50728, intArrayOf(1, 1, 1, 1, 1, 1))
     tags += TiffTag.short(50778, 21)
     tags.sortBy { it.id }
@@ -161,12 +162,18 @@ private class TiffTag(
             return TiffTag(id, 2, bytes.size, bytes)
         }
         fun bytes(id: Int, values: ByteArray) = TiffTag(id, 1, values.size, values)
-        fun srationalMatrix(id: Int): TiffTag {
+        fun srationalMatrix(id: Int, matrix: List<Int> = emptyList()): TiffTag {
             val bytes = ByteArray(9 * 8)
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val usable = matrix.size >= 18 && (0 until 9).all { matrix[it * 2 + 1] != 0 }
             for (i in 0 until 9) {
-                buf.putInt(if (i % 4 == 0) 1 else 0)
-                buf.putInt(1)
+                if (usable) {
+                    buf.putInt(matrix[i * 2])
+                    buf.putInt(matrix[i * 2 + 1])
+                } else {
+                    buf.putInt(if (i % 4 == 0) 1 else 0)
+                    buf.putInt(1)
+                }
             }
             return TiffTag(id, 10, 9, bytes)
         }
