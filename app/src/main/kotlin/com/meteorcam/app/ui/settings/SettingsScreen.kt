@@ -55,10 +55,9 @@ fun SettingsScreen(
             summary = fit?.summary ?: "Checking this phone…",
             onOpen = onOpenCompatibility,
         )
-        Text("Gallery folder", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Session previews are copied here so they show in the phone gallery. RAW files go in the raw folder inside it. The folders are created if they are missing. Default is DCIM/MeteorCam.",
-            style = MaterialTheme.typography.bodySmall,
+        com.meteorcam.app.ui.TitleWithInfo(
+            title = "Gallery folder",
+            info = "Session previews are copied here so they show in the phone gallery. RAW files go in the raw folder inside it. The folders are created if they are missing. Default is DCIM/MeteorCam.",
         )
         OutlinedTextField(
             value = folder,
@@ -74,10 +73,9 @@ fun SettingsScreen(
             coordinator.ensureGalleryFolder()
         }) { Text("Use this folder") }
         galleryNote?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
-        Text("Storage budget", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "The budget limits a run only while Keep every RAW is on. A normal session stores one stack, plus the gallery JPEG. Turn Keep stacked RAW off to keep only the preview after capture.",
-            style = MaterialTheme.typography.bodySmall,
+        com.meteorcam.app.ui.TitleWithInfo(
+            title = "Storage budget",
+            info = "The budget limits a run only while Keep every RAW is on. A normal session stores one stack, plus the gallery JPEG. Turn Keep stacked RAW off to keep only the preview after capture.",
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
@@ -102,7 +100,10 @@ fun SettingsScreen(
         }
         Text("Current budget: ${formatBytes(settings.storageBudgetBytes)}")
         Text("Usable disk: ${disk?.let(::formatBytes) ?: "not read"}")
-        Text("Processing buffer", style = MaterialTheme.typography.titleMedium)
+        com.meteorcam.app.ui.TitleWithInfo(
+            title = "Processing buffer",
+            info = "The camera keeps capturing while this many frames wait for the stacker. A full buffer drops the new frame from the stack.",
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(1, 2, 3, 6, 8).forEach { frames ->
                 FilterChip(
@@ -112,16 +113,11 @@ fun SettingsScreen(
                 )
             }
         }
-        Text(
-            "The camera keeps capturing while this many frames wait for the stacker. A full buffer drops the new frame from the stack.",
-            style = MaterialTheme.typography.bodySmall,
+        com.meteorcam.app.ui.TitleWithInfo(
+            title = "App files",
+            info = "The stack stays in memory until the session ends. A process kill loses it unless Keep every RAW was on. The finished session keeps the stacked JPEG, the timelapse, and a count of times the star lock broke.",
         )
-        Text("App files", style = MaterialTheme.typography.titleMedium)
         Text(coordinator.rootPath, style = MaterialTheme.typography.bodySmall)
-        Text(
-            "The stack stays in memory until the session ends. A process kill loses it unless Keep every RAW was on. The finished session keeps the stacked JPEG, the timelapse, and a count of times the star lock broke.",
-            style = MaterialTheme.typography.bodySmall,
-        )
         Button(onClick = onOpenProcessing) { Text("Processing notes") }
         Text(
             "MeteorCam ${com.meteorcam.app.BuildConfig.VERSION_NAME}",

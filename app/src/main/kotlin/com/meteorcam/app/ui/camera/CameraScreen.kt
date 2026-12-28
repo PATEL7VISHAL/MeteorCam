@@ -66,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.meteorcam.camera.capture.CaptureCoordinator
 import com.meteorcam.camera.capture.EnginePhase
 import com.meteorcam.session.analysis.assumedRawBytes
@@ -110,7 +112,12 @@ internal enum class Dial { SHUTTER, ISO, FOCUS }
 fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     val settings by coordinator.settings.collectAsStateWithLifecycle()
     val report by coordinator.capability.collectAsStateWithLifecycle()
-    val capture by coordinator.capture.collectAsStateWithLifecycle()
+    val capturing by remember(coordinator) {
+        coordinator.capture.map { it.phase == EnginePhase.CAPTURING }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(coordinator.capture.value.phase == EnginePhase.CAPTURING)
+    val capturePhase by remember(coordinator) {
+        coordinator.capture.map { it.phase }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(coordinator.capture.value.phase)
     val note by coordinator.settingsNote.collectAsStateWithLifecycle()
     val disk by coordinator.diskBytes.collectAsStateWithLifecycle()
     val measuredFrame by coordinator.frameMeasurement.collectAsStateWithLifecycle()
@@ -157,11 +164,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             countdown -= 1
         }
     }
-    val view = LocalView.current
     val hostVisible by coordinator.hostVisible.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
-        view.keepScreenOn = true
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> coordinator.onHostStarted()
@@ -175,12 +180,11 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
         }
         onDispose {
             lifecycle.removeObserver(observer)
-            view.keepScreenOn = false
             coordinator.onHostStopped()
         }
     }
-    LaunchedEffect(granted, report, settings.cameraId, capture.phase, hostVisible) {
-        if (hostVisible && granted && report != null && capture.phase != EnginePhase.CAPTURING) {
+    LaunchedEffect(granted, report, settings.cameraId, capturePhase, hostVisible) {
+        if (hostVisible && granted && report != null && capturePhase != EnginePhase.CAPTURING) {
             coordinator.startPreview()
         }
     }
@@ -215,7 +219,6 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
     val exposureMax = camera?.exposureTimeMaxNs
     val focusAvailable = lensSupportsAutoFocus(camera?.afModes.orEmpty())
     val focusAuto = settings.focusAuto && focusAvailable
-    val capturing = capture.phase == EnginePhase.CAPTURING
     val preview = rememberUpdatedState(camera?.selectedPreview)
     val orientation = rememberUpdatedState(camera?.sensorOrientationDegrees ?: 0)
     val facingBack = rememberUpdatedState(camera?.lensFacing != "FRONT")
@@ -298,14 +301,6 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            val captureStatus = when {
-                capturing && settings.astroEnabled && settings.stackingEnabled ->
-                    "${capture.captured} shot · ${capture.stackedFrames} stacked · ${capture.stackSkipped} skip"
-                capturing -> "Saving · ${formatDuration(capture.elapsedMs)}"
-                saving -> "Processing"
-                granted && capture.phase != EnginePhase.PREVIEW -> "Opening the view"
-                else -> capture.message?.takeUnless { it == "Viewfinder running." } ?: note
-            }
             Column(
                 Modifier
                     .align(Alignment.TopEnd)
@@ -314,19 +309,13 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (captureStatus != null) {
-                    Text(
-                        text = captureStatus,
-                        color = Color.White,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                CaptureStatusChip(
+                    coordinator = coordinator,
+                    settingsAstroStack = settings.astroEnabled && settings.stackingEnabled,
+                    saving = saving,
+                    granted = granted,
+                    note = note,
+                )
                 paceHeadline?.let { headline ->
                     Text(
                         text = headline,
@@ -533,29 +522,26 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     onFinished = { coordinator.updateSettings(refreshPreview = true) { it } },
                 )
             }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    RunChoice.QUICK_8 to "8",
-                    RunChoice.MIN_1 to "1m",
-                    RunChoice.MIN_3 to "3m",
-                    RunChoice.MIN_5 to "5m",
-                    RunChoice.MIN_10 to "10m",
-                    RunChoice.MIN_20 to "20m",
-                    RunChoice.MIN_30 to "30m",
-                    RunChoice.MIN_60 to "60m",
-                    RunChoice.UNTIL_STOP to "Until stop",
-                ).forEach { (choice, label) ->
-                    RunPill(
-                        label,
-                        settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled) && settings.runChoice == choice,
-                        !capturing && settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled),
-                    ) {
-                        coordinator.updateSettings { it.copy(runChoice = choice) }
-                    }
-                }
+            val runLabel = when (settings.runChoice) {
+                RunChoice.QUICK_8 -> "8 frames"
+                RunChoice.MIN_1 -> "1 min"
+                RunChoice.MIN_3 -> "3 min"
+                RunChoice.MIN_5 -> "5 min"
+                RunChoice.MIN_10 -> "10 min"
+                RunChoice.MIN_20 -> "20 min"
+                RunChoice.MIN_30 -> "30 min"
+                RunChoice.MIN_60 -> "60 min"
+                RunChoice.UNTIL_STOP -> "Until stop"
+                else -> settings.runChoice
+            }
+            if (settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled)) {
+                Text(
+                    "Run $runLabel · open More to change",
+                    modifier = Modifier.fillMaxWidth().clickable { more = true },
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             val blocked = built.reason ?: space?.reason
             if (blocked != null) {
@@ -612,87 +598,49 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                         }
                     }
                 }
-                val runProgress = if (capturing) {
-                    captureProgress(
-                        astro = settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled),
-                        frameCount = built.plan?.frameCount,
-                        durationMs = built.plan?.durationMs,
-                        captured = capture.captured,
-                        elapsedMs = capture.elapsedMs,
-                    )
-                } else {
-                    null
-                }
-                val shutterLabel = when {
-                    runProgress == null -> "Shutter"
-                    built.plan?.frameCount != null -> "Captured ${capture.captured} of ${built.plan?.frameCount}"
-                    else -> "Capture ${(runProgress * 100f).toInt()} percent"
-                }
-                Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
-                    if (runProgress != null) {
-                        val arc = MaterialTheme.colorScheme.primary
-                        val trackColor = Color.White.copy(alpha = 0.28f)
-                        Canvas(Modifier.fillMaxSize()) {
-                            val strokeWidth = 3.dp.toPx()
-                            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                            val inset = strokeWidth / 2f
-                            val arcSize = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth)
-                            val origin = Offset(inset, inset)
-                            drawArc(trackColor, startAngle = -90f, sweepAngle = 360f, useCenter = false, topLeft = origin, size = arcSize, style = stroke)
-                            if (runProgress > 0f) {
-                                drawArc(arc, startAngle = -90f, sweepAngle = 360f * runProgress, useCenter = false, topLeft = origin, size = arcSize, style = stroke)
-                            }
-                        }
-                    }
-                Box(
-                    Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .border(
-                            3.dp,
-                            if (countdown > 0) MaterialTheme.colorScheme.primary else Color.White,
-                            CircleShape,
-                        )
-                        .semantics { contentDescription = shutterLabel }
-                        .clickable(enabled = capturing || countdown > 0 || canStart) {
-                            when {
-                                capturing -> coordinator.requestStop()
-                                countdown > 0 -> countdown = 0
-                                else -> {
-                                    val missing = missingDark()
-                                    if (missing != null) askDark = missing else beginRun()
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (countdown > 0) {
-                        Box(
-                            Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                countdown.toString(),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                style = MaterialTheme.typography.headlineMedium,
-                            )
-                        }
-                    } else {
-                        Box(
-                            Modifier
-                                .size(if (capturing) 26.dp else 56.dp)
-                                .clip(if (capturing) RoundedCornerShape(6.dp) else CircleShape)
-                                .background(if (canStart || capturing) MaterialTheme.colorScheme.primary else Color.DarkGray),
-                        )
-                    }
-                }
-                }
+                CaptureShutter(
+                    coordinator = coordinator,
+                    capturing = capturing,
+                    countdown = countdown,
+                    canStart = canStart,
+                    astro = settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled),
+                    frameCount = built.plan?.frameCount,
+                    durationMs = built.plan?.durationMs,
+                    onStop = { coordinator.requestStop() },
+                    onCancelCountdown = { countdown = 0 },
+                    onStart = {
+                        val missing = missingDark()
+                        if (missing != null) askDark = missing else beginRun()
+                    },
+                )
                 GearButton(open = more) { more = !more }
             }
             if (more) {
+                Text("Run length", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        RunChoice.QUICK_8 to "8",
+                        RunChoice.MIN_1 to "1m",
+                        RunChoice.MIN_3 to "3m",
+                        RunChoice.MIN_5 to "5m",
+                        RunChoice.MIN_10 to "10m",
+                        RunChoice.MIN_20 to "20m",
+                        RunChoice.MIN_30 to "30m",
+                        RunChoice.MIN_60 to "60m",
+                        RunChoice.UNTIL_STOP to "Until stop",
+                    ).forEach { (choice, label) ->
+                        RunPill(
+                            label,
+                            settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled) && settings.runChoice == choice,
+                            !capturing && settings.astroEnabled && (settings.stackingEnabled || settings.timelapseEnabled),
+                        ) {
+                            coordinator.updateSettings { it.copy(runChoice = choice) }
+                        }
+                    }
+                }
                 val stackLine = when {
                     !settings.astroEnabled ->
                         "Astro is off. The shutter saves one normal frame."
@@ -748,10 +696,12 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                         enabled = !capturing,
                     )
                 }
-                Text(
-                    "The shutter tone plays when a run finishes. The problem tone is different, and a notification appears, when a frame fails or a session was interrupted.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Sounds", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    com.meteorcam.app.ui.InfoHint(
+                        "The shutter tone plays when a run finishes. The problem tone is different, and a notification appears, when a frame fails or a session was interrupted.",
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Stacking", style = MaterialTheme.typography.bodyMedium)
                     Switch(
@@ -791,10 +741,12 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                             }
                         }
                     }
-                    Text(
-                        "${settings.timelapsePlaybackFps} captured frames play as one second. Every shutter frame is used.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Playback note", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        com.meteorcam.app.ui.InfoHint(
+                            "${settings.timelapsePlaybackFps} captured frames play as one second. Every shutter frame is used.",
+                        )
+                    }
                     Text("Capture pace", style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0 to "Max", 1 to "1", 2 to "2", 4 to "4").forEach { (fps, label) ->
@@ -806,40 +758,49 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                     val exposureNs = built.plan?.exposureTimeNs
                     val slower = settings.timelapseFps > 0 && exposureNs != null &&
                         exposureNs > 1_000_000_000L / settings.timelapseFps
-                    Text(
-                        if (slower) {
-                            "This shutter is ${formatShutter(exposureNs)}. Frames arrive as fast as the shutter allows, which is slower than ${settings.timelapseFps} each second. The length buttons above set how long it runs."
-                        } else {
-                            "Max follows the shutter. 1, 2, or 4 limits how many frames are taken each second."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Pace note", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        com.meteorcam.app.ui.InfoHint(
+                            if (slower) {
+                                "This shutter is ${formatShutter(exposureNs)}. Frames arrive as fast as the shutter allows, which is slower than ${settings.timelapseFps} each second. The length buttons above set how long it runs."
+                            } else {
+                                "Max follows the shutter. 1, 2, or 4 limits how many frames are taken each second."
+                            },
+                        )
+                    }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Keep stacked RAW")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Keep stacked RAW", modifier = Modifier.weight(1f))
+                    com.meteorcam.app.ui.InfoHint(
+                        if (settings.keepStackedRaw) {
+                            "The finished session keeps the stacked mean, so Photos can save or fine-tune that RAW."
+                        } else {
+                            "After capture only the preview JPEG is kept. Save stacked RAW stays off for that session."
+                        },
+                    )
                     Switch(
                         checked = settings.keepStackedRaw,
                         onCheckedChange = { checked -> coordinator.updateSettings { it.copy(keepStackedRaw = checked) } },
                         enabled = !capturing && settings.stackingEnabled,
                     )
                 }
-                Text(
-                    if (settings.keepStackedRaw) {
-                        "The finished session keeps the stacked mean, so Photos can save or fine-tune that RAW."
-                    } else {
-                        "After capture only the preview JPEG is kept. Save stacked RAW stays off for that session."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Keep every RAW")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Keep every RAW", modifier = Modifier.weight(1f))
+                    com.meteorcam.app.ui.InfoHint(
+                        "Keeps every captured DNG. A normal session stores one stack, plus the gallery JPEG.",
+                    )
                     Switch(
                         checked = settings.keepAllRaw,
                         onCheckedChange = { checked -> coordinator.updateSettings { it.copy(keepAllRaw = checked) } },
                         enabled = !capturing,
                     )
                 }
-                Text("Processing buffer", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Processing buffer", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    com.meteorcam.app.ui.InfoHint(
+                        "The camera keeps capturing while this many frames wait for the stacker. A full buffer drops the new frame from the stack.",
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1, 2, 3, 6, 8).forEach { frames ->
                         FilterChip(
@@ -993,6 +954,130 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { savePresetOpen = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun CaptureStatusChip(
+    coordinator: CaptureCoordinator,
+    settingsAstroStack: Boolean,
+    saving: Boolean,
+    granted: Boolean,
+    note: String?,
+) {
+    val capture by coordinator.capture.collectAsStateWithLifecycle()
+    val capturing = capture.phase == EnginePhase.CAPTURING
+    val captureStatus = when {
+        capturing && settingsAstroStack ->
+            "${capture.captured} shot · ${capture.stackedFrames} stacked · ${capture.stackSkipped} skip"
+        capturing -> "Saving · ${formatDuration(capture.elapsedMs)}"
+        saving -> "Processing"
+        granted && capture.phase != EnginePhase.PREVIEW -> "Opening the view"
+        else -> capture.message?.takeUnless { it == "Viewfinder running." } ?: note
+    }
+    if (captureStatus != null) {
+        Text(
+            text = captureStatus,
+            color = Color.White,
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CaptureShutter(
+    coordinator: CaptureCoordinator,
+    capturing: Boolean,
+    countdown: Int,
+    canStart: Boolean,
+    astro: Boolean,
+    frameCount: Int?,
+    durationMs: Long?,
+    onStop: () -> Unit,
+    onCancelCountdown: () -> Unit,
+    onStart: () -> Unit,
+) {
+    val capture by coordinator.capture.collectAsStateWithLifecycle()
+    val runProgress = if (capturing) {
+        captureProgress(
+            astro = astro,
+            frameCount = frameCount,
+            durationMs = durationMs,
+            captured = capture.captured,
+            elapsedMs = capture.elapsedMs,
+        )
+    } else {
+        null
+    }
+    val shutterLabel = when {
+        runProgress == null -> "Shutter"
+        frameCount != null -> "Captured ${capture.captured} of $frameCount"
+        else -> "Capture ${(runProgress * 100f).toInt()} percent"
+    }
+    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+        if (runProgress != null) {
+            val arc = MaterialTheme.colorScheme.primary
+            val trackColor = Color.White.copy(alpha = 0.28f)
+            Canvas(Modifier.fillMaxSize()) {
+                val strokeWidth = 3.dp.toPx()
+                val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                val inset = strokeWidth / 2f
+                val arcSize = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth)
+                val origin = Offset(inset, inset)
+                drawArc(trackColor, startAngle = -90f, sweepAngle = 360f, useCenter = false, topLeft = origin, size = arcSize, style = stroke)
+                if (runProgress > 0f) {
+                    drawArc(arc, startAngle = -90f, sweepAngle = 360f * runProgress, useCenter = false, topLeft = origin, size = arcSize, style = stroke)
+                }
+            }
+        }
+        Box(
+            Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .border(
+                    3.dp,
+                    if (countdown > 0) MaterialTheme.colorScheme.primary else Color.White,
+                    CircleShape,
+                )
+                .semantics { contentDescription = shutterLabel }
+                .clickable(enabled = capturing || countdown > 0 || canStart) {
+                    when {
+                        capturing -> onStop()
+                        countdown > 0 -> onCancelCountdown()
+                        else -> onStart()
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (countdown > 0) {
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        countdown.toString(),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                }
+            } else {
+                Box(
+                    Modifier
+                        .size(if (capturing) 26.dp else 56.dp)
+                        .clip(if (capturing) RoundedCornerShape(6.dp) else CircleShape)
+                        .background(if (canStart || capturing) MaterialTheme.colorScheme.primary else Color.DarkGray),
+                )
+            }
+        }
     }
 }
 

@@ -9,8 +9,14 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -30,6 +36,7 @@ import com.meteorcam.app.ui.sessions.SessionDetailScreen
 import com.meteorcam.app.ui.sessions.SessionsScreen
 import com.meteorcam.app.ui.settings.SettingsScreen
 import com.meteorcam.camera.capture.CaptureCoordinator
+import com.meteorcam.camera.capture.EnginePhase
 
 private data class Tab(val route: String, val label: String)
 
@@ -46,6 +53,15 @@ fun MeteorNav(coordinator: CaptureCoordinator) {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val showBar = tabs.any { it.route == route }
+    val capturing by remember(coordinator) {
+        coordinator.capture.map { it.phase == EnginePhase.CAPTURING }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(coordinator.capture.value.phase == EnginePhase.CAPTURING)
+    val view = LocalView.current
+    val keepScreenOn = route == "camera" || capturing
+    DisposableEffect(keepScreenOn) {
+        view.keepScreenOn = keepScreenOn
+        onDispose { view.keepScreenOn = false }
+    }
     Scaffold(
         bottomBar = {
             if (showBar) {

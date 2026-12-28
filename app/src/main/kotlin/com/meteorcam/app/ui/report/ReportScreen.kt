@@ -36,15 +36,21 @@ fun ReportScreen(coordinator: CaptureCoordinator) {
         Text("Reports", style = MaterialTheme.typography.headlineSmall)
         Button(onClick = { coordinator.inspect() }) { Text("Inspect this device again") }
         Text("Capability", style = MaterialTheme.typography.titleMedium)
-        ReportBody(capability ?: "No capability report yet. Grant camera permission and inspect this device.")
+        val capabilityText = capability ?: "No capability report yet. Grant camera permission and inspect this device."
+        Text("Summary", style = MaterialTheme.typography.titleSmall)
+        Text(com.meteorcam.app.ui.sessions.reportSummary(capabilityText), style = MaterialTheme.typography.bodyMedium)
+        Text("Full report", style = MaterialTheme.typography.titleSmall)
+        ReportBody(capabilityText)
         Button(onClick = {
             share(context, capability ?: return@Button)
         }) { Text("Share capability report") }
         Text("Latest capture", style = MaterialTheme.typography.titleMedium)
-        ReportBody(
-            benchmark ?: "No capture report yet. A repeated capture writes this from measured frames. " +
-                "Sustained 30- and 60-minute results stay unmeasured until a run of that length finishes.",
-        )
+        val captureText = benchmark ?: "No capture report yet. A repeated capture writes this from measured frames. " +
+            "Sustained 30- and 60-minute results stay unmeasured until a run of that length finishes."
+        Text("Summary", style = MaterialTheme.typography.titleSmall)
+        Text(com.meteorcam.app.ui.sessions.reportSummary(captureText), style = MaterialTheme.typography.bodyMedium)
+        Text("Full report", style = MaterialTheme.typography.titleSmall)
+        ReportBody(captureText)
     }
 }
 

@@ -125,11 +125,13 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Dark Library", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Cover the lens. Lens, shutter, and ISO belong to this screen. Changing them does not change the camera screen. " +
-                "Warm-up frames are discarded, then the dark frames are averaged into the master.",
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Dark Library", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            com.meteorcam.app.ui.InfoHint(
+                "Cover the lens. Lens, shutter, and ISO belong to this screen. Changing them does not change the camera screen. " +
+                    "Warm-up frames are discarded, then the dark frames are averaged into the master.",
+            )
+        }
         DarkLensRow(
             cameras = report?.cameras.orEmpty(),
             selectedId = camera?.cameraId,
@@ -247,10 +249,9 @@ fun DarkLibraryScreen(coordinator: CaptureCoordinator) {
         }
         capture.message?.let { Text(it) }
         galleryNote?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
-        Text("Masters", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "The dot is dark quality after capture: red is a bad dark, then orange, yellow, and green for a very good covered dark. Older masters stay gray.",
-            style = MaterialTheme.typography.bodySmall,
+        com.meteorcam.app.ui.TitleWithInfo(
+            title = "Masters",
+            info = "The dot is dark quality after capture: red is a bad dark, then orange, yellow, and green for a very good covered dark. The note shows the frame count. Older masters stay gray.",
         )
         if (darks.isEmpty()) {
             Text("No master darks yet.")

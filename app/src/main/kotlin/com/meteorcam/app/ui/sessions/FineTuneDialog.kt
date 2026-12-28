@@ -66,9 +66,10 @@ fun FineTuneDialog(
     LaunchedEffect(sessionId, source, strength) {
         loading = true
         status = null
-        preview = coordinator.fineTunePreview(sessionId, source, strength)
+        val next = coordinator.fineTunePreview(sessionId, source, strength)
+        if (next != null) preview = next
         loading = false
-        if (preview == null) status = "This preview could not be built."
+        if (next == null) status = "This preview could not be built."
     }
 
     LaunchedEffect(sessionId, source, media.timelapse) {
@@ -120,7 +121,7 @@ fun FineTuneDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     val image = preview
-                    if (image != null && !loading) {
+                    if (image != null) {
                         Image(
                             bitmap = image.asImageBitmap(),
                             contentDescription = "Fine-tune preview",
@@ -154,20 +155,32 @@ fun FineTuneDialog(
                         strength = FineTuneStrength.STRONG
                     }
                 }
-                Text(
-                    when (strength) {
-                        FineTuneStrength.SOFT -> "Soft clears cloud-like sky noise and keeps compact stars sharp."
-                        FineTuneStrength.BALANCED -> "Balanced lifts the sky a little, clears more grain, and can drop faint stars."
-                        FineTuneStrength.STRONG -> "Strong makes the smoothest sky, drops small noise dots, and keeps the brighter stars."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (source == FineTuneSource.TIMELAPSE) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "The preview is the first video frame. Export uses a lighter clean on every frame so a long clip finishes without cooking the phone.",
+                        when (strength) {
+                            FineTuneStrength.SOFT -> "Soft"
+                            FineTuneStrength.BALANCED -> "Balanced"
+                            FineTuneStrength.STRONG -> "Strong"
+                        },
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
                     )
+                    com.meteorcam.app.ui.InfoHint(
+                        when (strength) {
+                            FineTuneStrength.SOFT -> "Soft clears cloud-like sky noise and keeps compact stars sharp."
+                            FineTuneStrength.BALANCED -> "Balanced lifts the sky a little, clears more grain, and can drop faint stars."
+                            FineTuneStrength.STRONG -> "Strong makes the smoothest sky, drops small noise dots, and keeps the brighter stars."
+                        },
+                    )
+                }
+                if (source == FineTuneSource.TIMELAPSE) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Timelapse preview", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        com.meteorcam.app.ui.InfoHint(
+                            "The preview is the first video frame. Export uses a lighter clean on every frame so a long clip finishes without cooking the phone.",
+                        )
+                    }
                     val readyHint = hint
                     if (!exporting && readyHint != null) {
                         Text(

@@ -66,11 +66,17 @@ fun CompatibilityScreen(coordinator: CaptureCoordinator, onBack: () -> Unit) {
         current.lenses.forEach { lens ->
             LensCard(lens)
         }
-        Text(
-            "Green means ready. Yellow means it can run with a limit. Red means Astro stays off.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Colour key",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            com.meteorcam.app.ui.InfoHint(
+                "Green means ready. Yellow means it can run with a limit. Red means Astro stays off.",
+            )
+        }
     }
 }
 

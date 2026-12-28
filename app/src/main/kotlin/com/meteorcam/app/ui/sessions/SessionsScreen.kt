@@ -38,6 +38,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +62,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 
+internal fun reportSummary(text: String, lines: Int = 6): String =
+    text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(lines).joinToString("\n")
+
 internal fun formatAgo(elapsedMs: Long): String {
     val s = (elapsedMs / 1000L).coerceAtLeast(0L)
     return when {
@@ -70,16 +75,12 @@ internal fun formatAgo(elapsedMs: Long): String {
     }
 }
 
-/** Ticks every second while the age is under two minutes, then every 30 seconds. */
+private val LocalPhotoClock = staticCompositionLocalOf { System.currentTimeMillis() }
+
+/** One clock for the Photos list. Recent cards refresh every 5 seconds. */
 @Composable
 private fun AgoText(startedAtEpochMs: Long) {
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAtEpochMs) {
-        while (true) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(if (now - startedAtEpochMs < 120_000L) 1_000L else 30_000L)
-        }
-    }
+    val now = LocalPhotoClock.current
     val clock = java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm")
         .format(Instant.ofEpochMilli(startedAtEpochMs).atZone(java.time.ZoneId.systemDefault()))
     Text(
@@ -100,10 +101,18 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
     var fineTuneId by remember { mutableStateOf<String?>(null) }
     var fineTuneMedia by remember { mutableStateOf<com.meteorcam.camera.finetune.SessionMedia?>(null) }
     val busy = capture.phase == EnginePhase.CAPTURING
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         coordinator.refreshFiles()
         if (coordinator.rebuildColorPreviews()) generation += 1
     }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(5_000L)
+        }
+    }
+    CompositionLocalProvider(LocalPhotoClock provides now) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Photos", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -211,7 +220,9 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             AgoText(session.manifest.startedAtEpochMs)
-                            val gallery = coordinator.sessionGalleryLocation(id)
+                            val gallery by produceState<String?>(null, id, generation) {
+                                value = withContext(Dispatchers.IO) { coordinator.sessionGalleryLocation(id) }
+                            }
                             Text(
                                 gallery ?: if (session.rawFileCount == 0) {
                                     "Preview stays in the app until it is copied to the gallery."
@@ -257,13 +268,18 @@ fun SessionsScreen(coordinator: CaptureCoordinator, onOpen: (String) -> Unit) {
             },
         )
     }
+    }
 }
 
 @Composable
 fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
-    val text = coordinator.benchmarkText(id)
+    val text by produceState<String?>(null, id) {
+        value = withContext(Dispatchers.IO) { coordinator.benchmarkText(id) }
+    }
     val galleryNote by coordinator.galleryNote.collectAsStateWithLifecycle()
-    val saved = coordinator.sessionGalleryLocation(id)
+    val saved by produceState<String?>(null, id) {
+        value = withContext(Dispatchers.IO) { coordinator.sessionGalleryLocation(id) }
+    }
     var generation by remember { mutableIntStateOf(0) }
     var confirm by remember { mutableStateOf(false) }
     var fineTuneOpen by remember { mutableStateOf(false) }
@@ -340,9 +356,15 @@ fun SessionDetailScreen(coordinator: CaptureCoordinator, id: String, onBack: () 
                 dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
             )
         }
+        val report = text
+        if (report != null) {
+            Text("Summary", style = MaterialTheme.typography.titleMedium)
+            Text(reportSummary(report), style = MaterialTheme.typography.bodyMedium)
+            Text("Full report", style = MaterialTheme.typography.titleMedium)
+        }
         SelectionContainer {
             Text(
-                text ?: "This session has no capture report.",
+                report ?: "This session has no capture report.",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
             )
