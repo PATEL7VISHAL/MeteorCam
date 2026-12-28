@@ -80,6 +80,7 @@ class PhonePaceTest {
             intervalSeconds = 0,
             bufferFrames = 3,
             sensorMinFrameNs = 33_000_000L,
+            safeCompute = false,
         )
         assertTrue(advice.caution)
         assertTrue(advice.headline!!.contains("left out"))
@@ -137,6 +138,7 @@ class PhonePaceTest {
             intervalSeconds = 0,
             bufferFrames = 3,
             sensorMinFrameNs = 33_000_000L,
+            safeCompute = false,
         )
         assertTrue(advice.caution)
         assertTrue(advice.headline!!.contains("together"))

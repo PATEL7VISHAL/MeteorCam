@@ -58,7 +58,7 @@ internal class GpuCrispGrade(
         if (failed || width < 2 || height < 2 || pixels.size < size) return null
         return try {
             if (!ensure()) return null
-            compressStarWings(red, green, blue, width, height)
+            compressStarWings(red, green, blue, width, height, liftSkirt = false)
             val grid = measureGradeGrid(red, green, blue, width, height)
             val wbR = (grid.median[1] / max(grid.median[0], 1f)).coerceIn(0.55f, 2.2f)
             val wbB = (grid.median[1] / max(grid.median[2], 1f)).coerceIn(0.55f, 2.2f)

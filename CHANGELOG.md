@@ -2,6 +2,11 @@
 
 ## 0.0.50-beta
 
+- A 0.5 s stack rotates the mean when the sky turns, then stays on the fast shift, so fewer frames miss the queue.
+- Safe compute is on by default. A shutter shorter than the phone can fully process uses a lighter path chosen once at capture start. The heap keeps a free slice instead of filling to the ceiling.
+- The phone benchmark times a short synthetic session on startup and records the full-path and light-path shutter floors.
+- Star wings are pulled toward the local sky, so a brighter patch no longer leaves a small dark ring around the star.
+- The light path keeps a short star centroid, so a 0.5 s lock is less likely to break. The live queue stays at 3 frames when that still leaves the heap slice free. A dark noise pixel beside a star is lifted back to the local sky.
 - Photos can fine-tune a saved photo, stacked RAW, or timelapse at Soft, Balanced, or Strong. Soft clears cloud-like sky blotches and keeps compact stars sharp. Balanced lifts the sky a little and clears more grain. Strong makes the smoothest sky and drops small noise dots.
 - Timelapse fine-tune uses a lighter per-frame clean, sequential decode, and a pause when the phone is already warm, so a long clip finishes in less time.
 - Fine-tune of a timelapse shows an estimate before export, then elapsed time and a remaining time that updates once a second.

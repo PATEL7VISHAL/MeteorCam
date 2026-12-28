@@ -659,6 +659,84 @@ class StackMathTest {
     }
 
     @Test
+    fun starWingsStayAtLeastAsBrightAsTheLocalSky() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 18f }
+        val green = FloatArray(width * height) { 20f }
+        val blue = FloatArray(width * height) { 16f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 70f)
+        put(cx + 3, cy, 28f)
+        com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
+        val wing = green[cy * width + cx + 3]
+        assertTrue("wing $wing vs local sky 20", wing >= 19.5f)
+    }
+
+    @Test
+    fun aDarkNoisePixelDoesNotPullTheStarWingBelowTheLocalSky() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 18f }
+        val green = FloatArray(width * height) { 20f }
+        val blue = FloatArray(width * height) { 16f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 70f)
+        put(cx + 3, cy, 28f)
+        put(cx + 6, cy, 12f)
+        com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
+        val wing = green[cy * width + cx + 3]
+        assertTrue("wing $wing vs local sky 20", wing >= 19.5f)
+        val spot = cy * width + cx + 6
+        val spotLuma = 0.25f * red[spot] + 0.5f * green[spot] + 0.25f * blue[spot]
+        val skyLuma = 0.25f * 18f + 0.5f * 20f + 0.25f * 16f
+        assertTrue("dark spot $spotLuma vs local sky $skyLuma", spotLuma >= skyLuma - 0.2f)
+    }
+
+    @Test
+    fun theLightStarLockStillLandsOnThePeak() {
+        val width = 64
+        val height = 64
+        val samples = ShortArray(width * height) { 20 }
+        val x = 29
+        val y = 21
+        samples[y * width + x] = 220
+        samples[y * width + x - 1] = 90
+        samples[y * width + x + 1] = 88
+        samples[(y - 1) * width + x] = 86
+        samples[(y + 1) * width + x] = 84
+        val found = detectStars(samples, width, height, refine = false)
+        val star = found.minBy { hypot((it.x - x).toDouble(), (it.y - y).toDouble()) }
+        assertTrue("light lock ${star.x},${star.y}", hypot((star.x - x).toDouble(), (star.y - y).toDouble()) < 1.2)
+        val edge = ShortArray(width * height) { 20 }
+        val edgeX = 30
+        val edgeY = height - 6
+        edge[edgeY * width + edgeX] = 220
+        edge[edgeY * width + edgeX - 1] = 90
+        edge[edgeY * width + edgeX + 1] = 88
+        edge[(edgeY - 1) * width + edgeX] = 86
+        edge[(edgeY + 1) * width + edgeX] = 84
+        val edgeFound = detectStars(edge, width, height, refine = false)
+        assertTrue(edgeFound.any { hypot((it.x - edgeX).toDouble(), (it.y - edgeY).toDouble()) < 1.5 })
+    }
+
+    @Test
     fun astroGradeFlattensVignettingLiftsTheSkyAndKeepsAStarBright() {
         val width = 192
         val height = 144
@@ -896,8 +974,11 @@ class StackMathTest {
         val rawBytes = 4032L * 3024L * 2L
         val reserved = 380L * 1024L * 1024L
         val heap = 512L * 1024L * 1024L
-        assertEquals(2, com.meteorcam.session.stack.safeBufferFrames(6, rawBytes, reserved, heap))
+        assertEquals(1, com.meteorcam.session.stack.safeBufferFrames(6, rawBytes, reserved, heap))
         assertEquals(3, com.meteorcam.session.stack.safeBufferFrames(3, 1024L, 0L, heap))
+        assertTrue(com.meteorcam.session.stack.heapHeadroomBytes(heap) >= 64L * 1024L * 1024L)
+        val liveReserved = 330L * 1024L * 1024L
+        assertEquals(3, com.meteorcam.session.stack.safeBufferFrames(3, rawBytes, liveReserved, heap))
     }
 
     @Test

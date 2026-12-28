@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -100,6 +101,17 @@ fun SettingsScreen(
         }
         Text("Current budget: ${formatBytes(settings.storageBudgetBytes)}")
         Text("Usable disk: ${disk?.let(::formatBytes) ?: "not read"}")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            com.meteorcam.app.ui.TitleWithInfo(
+                title = "Safe compute",
+                info = "On by default. A shutter shorter than this phone can fully process uses a lighter path. Off keeps every computation, even if frames miss the queue.",
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.Switch(
+                checked = settings.safeCompute,
+                onCheckedChange = { checked -> coordinator.updateSettings { it.copy(safeCompute = checked) } },
+            )
+        }
         com.meteorcam.app.ui.TitleWithInfo(
             title = "Processing buffer",
             info = "The camera keeps capturing while this many frames wait for the stacker. A full buffer drops the new frame from the stack.",

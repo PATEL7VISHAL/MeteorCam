@@ -171,6 +171,11 @@ data class UserSettings(
     val captureSoundEnabled: Boolean = true,
     /** A different tone and a notification when a frame fails or a session is interrupted. */
     val problemSoundEnabled: Boolean = true,
+    /**
+     * On by default. When the shutter is shorter than this phone can fully process, capture
+     * skips the heavier star refine and crisp grade. Off keeps the full path even if frames drop.
+     */
+    val safeCompute: Boolean = true,
 )
 
 @Serializable
@@ -203,6 +208,13 @@ data class CapturePlan(
     val timelapsePlaybackFps: Int = 10,
     /** Frames captured before a dark and left out of the master. */
     val warmupFrames: Int = 0,
+    /** Copied from settings. The route itself is frozen in the flags below at capture start. */
+    val safeCompute: Boolean = true,
+    /** True when this run uses the lighter processing route. */
+    val lightProcess: Boolean = false,
+    val applySkyTurn: Boolean = true,
+    val refineStars: Boolean = true,
+    val crispTimelapse: Boolean = true,
 )
 
 @Serializable
@@ -504,7 +516,7 @@ data class BenchmarkReport(
  */
 @Serializable
 data class PhoneThroughput(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 6,
     val measuredAtEpochMs: Long,
     val cameraId: String,
     val rawWidth: Int,
@@ -520,6 +532,14 @@ data class PhoneThroughput(
     val stallDurationNs: Long = 0,
     val lastCaptureIntervalNs: Long? = null,
     val notes: List<String> = emptyList(),
+    /** Detect, align, stack, and crisp grade together, as one capture frame. */
+    val fullFrameNs: Long = 0,
+    /** Coarse lock, integer stack, and the cheaper grade. */
+    val safeFrameNs: Long = 0,
+    /** Shortest shutter that can keep the full path. */
+    val minFullShutterNs: Long = 0,
+    /** Shortest shutter that can keep the light path. */
+    val minSafeShutterNs: Long = 0,
 )
 
 data class SessionSummary(

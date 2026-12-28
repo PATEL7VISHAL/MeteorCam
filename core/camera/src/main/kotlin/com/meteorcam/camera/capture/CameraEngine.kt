@@ -60,6 +60,7 @@ import com.meteorcam.session.model.StopReasons
 import com.meteorcam.session.model.StorageSummary
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
+import com.meteorcam.session.analysis.resolveProcessRoute
 import com.meteorcam.session.stack.safeBufferFrames
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.darkLooksCovered
@@ -253,7 +254,7 @@ class CameraEngine(
         val built = buildPlan(settings, camera)
         val builtPlan = built.plan ?: return CaptureRunResult.NotStarted(built.reason ?: "Capture was not started.")
         val warmup = darkWarmupFrames.coerceIn(0, 50)
-        val plan = if (darkFrameCount == null) {
+        val warmed = if (darkFrameCount == null) {
             // The first RAW after the sensor leaves the viewfinder can still be unsettled.
             // Leave that frame out of the stack and the video. A meteor on a later frame is kept.
             val lightWarmup = if (builtPlan.stackingEnabled || builtPlan.timelapseEnabled) 1 else 0
@@ -274,6 +275,20 @@ class CameraEngine(
                 warmupFrames = warmup,
             )
         }
+        // Freeze the processing route here. Later frames follow these flags and do not re-check.
+        val route = resolveProcessRoute(
+            safeCompute = warmed.safeCompute,
+            exposureNs = warmed.exposureTimeNs,
+            measured = store.readPhoneThroughput(),
+            stacking = warmed.stackingEnabled && !warmed.integrateAsDark,
+            timelapse = warmed.timelapseEnabled,
+        )
+        val plan = warmed.copy(
+            lightProcess = route.light,
+            applySkyTurn = route.applySkyTurn,
+            refineStars = route.refineStars,
+            crispTimelapse = route.crispTimelapse,
+        )
         stopRequested = false
         deviceLost = false
         unexpectedImages = 0
@@ -418,7 +433,7 @@ class CameraEngine(
                         levelScale = levelScaleFor(camera.whiteLevel),
                         smoothing = gradeSmoothing,
                         temporal = gradeTemporal,
-                        crisp = true,
+                        crisp = plan.crispTimelapse,
                         workspace = gradeWorkspace,
                     )
                 }
@@ -451,6 +466,7 @@ class CameraEngine(
             if (useStack) {
                 val bins = (outWidth / 4).toLong() * (outHeight / 4).toLong()
                 reservedBytes += bins * 8L
+                reservedBytes += com.meteorcam.session.stack.meanRotateScratchBytes(outWidth)
             }
             if (makeTimelapseFrame != null) {
                 val binPixels = pixels / 4L
@@ -471,8 +487,9 @@ class CameraEngine(
                     dark = darkSamples,
                     align = plan.stackingEnabled && !plan.integrateAsDark,
                     maxUnalignedFrames = unalignedKeepFrames(plan.exposureTimeNs),
-                    applyRotation = true,
+                    applyRotation = plan.applySkyTurn,
                     nearestTurn = nearestSkyTurn(plan.exposureTimeNs),
+                    refineStars = plan.refineStars,
                     integrating = useStack,
                     makeFrame = makeTimelapseFrame,
                     encodeFrame = encodeTimelapseFrame,
@@ -512,7 +529,7 @@ class CameraEngine(
                     },
                     calibrationNote,
                     "The viewfinder meters with auto exposure. Saved frames use the exposure and ISO selected when capture started.",
-                ) + (
+                ) + listOfNotNull(route.note) + (
                     if (!plan.integrateAsDark && plan.warmupFrames > 0) {
                         listOf("The first RAW is a settle frame. It is left out of the stack and the video. The next frame primes the video and is not encoded.")
                     } else {

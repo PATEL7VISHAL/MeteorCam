@@ -504,6 +504,7 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
             timelapseEnabled = timelapse,
             timelapseFps = settings.timelapseFps.coerceIn(0, 8),
             timelapsePlaybackFps = settings.timelapsePlaybackFps.coerceIn(1, 60),
+            safeCompute = settings.safeCompute,
         ),
     )
 }

@@ -572,6 +572,7 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 },
                 bufferFrames = settings.processBufferFrames,
                 sensorMinFrameNs = camera?.selectedRaw?.minFrameDurationNs,
+                safeCompute = settings.safeCompute,
             )
             SideEffect { paceHeadline = pace.headline }
             val canStart = granted && !capturing && countdown == 0 && space?.allowed != false && built.accepted
@@ -768,6 +769,17 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                             },
                         )
                     }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Safe compute", modifier = Modifier.weight(1f))
+                    com.meteorcam.app.ui.InfoHint(
+                        "On by default. If this shutter is shorter than the phone can fully process, capture skips star refine, and below 0.4 s the sky turn, so fewer frames miss the queue. Off keeps the full path even if frames drop.",
+                    )
+                    Switch(
+                        checked = settings.safeCompute,
+                        onCheckedChange = { checked -> coordinator.updateSettings { it.copy(safeCompute = checked) } },
+                        enabled = !capturing,
+                    )
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Keep stacked RAW", modifier = Modifier.weight(1f))

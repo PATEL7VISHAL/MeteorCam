@@ -140,7 +140,7 @@ fun astroGrade(
     if (width < 2 || height < 2 || red.size < size || green.size < size || blue.size < size) return pixels
     // The linear stack is already a tight point. The night curve lifts the faint wings, so those
     // wings are pulled back toward the sky before the grade. Cores and empty sky stay as they are.
-    compressStarWings(red, green, blue, width, height, reuse)
+    compressStarWings(red, green, blue, width, height, reuse, liftSkirt = !crisp)
     val planes = arrayOf(red, green, blue)
     val grid = BackgroundGrid.measure(planes, width, height)
     val wbR = (grid.median[1] / max(grid.median[0], 1f)).coerceIn(0.55f, 2.2f)
@@ -336,6 +336,7 @@ fun compressStarWings(
     width: Int,
     height: Int,
     reuse: AstroGradeWorkspace? = null,
+    liftSkirt: Boolean = true,
 ) {
     val size = width * height
     if (width < 8 || height < 8 || red.size < size || green.size < size || blue.size < size) return
@@ -393,14 +394,113 @@ fun compressStarWings(
                 if (value >= 0.40f * peak || value <= wingFloor) continue
                 // A nearby faint star is its own peak, so its core stays.
                 if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
-                val compressed = sky + (value - sky) * 0.40f
-                val scale = if (value > 1e-3f) compressed / value else 1f
+                // Pull toward the local sky. The global sky can sit darker than this patch, and
+                // using it left a small dark ring around the star.
+                val localSky = localSkyAround(luma, width, height, x, y, sky)
+                val compressed = localSky + (value - localSky) * 0.40f
+                val kept = if (compressed < localSky) localSky else compressed
+                val scale = if (value > 1e-3f) kept / value else 1f
                 red[i] *= scale
                 green[i] *= scale
                 blue[i] *= scale
             }
         }
     }
+    // The still preview can spend this pass. The live 0.5 s grade skips it so the queue keeps up.
+    if (!liftSkirt) return
+    // A dark noise pixel beside the skirt is left alone by the compress, and it reads as a small
+    // dark spot around the star. Lift those skirt pixels back to the local sky.
+    parallelRows(height) { y0, y1 ->
+        for (i in y0 * width until y1 * width) {
+            luma[i] = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
+        }
+    }
+    val liftRadius = 7
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            val row = y * width
+            for (x in 0 until width) {
+                var peak = luma[row + x]
+                val x0 = max(0, x - liftRadius)
+                val x1 = min(width - 1, x + liftRadius)
+                for (xx in x0..x1) {
+                    val value = luma[row + xx]
+                    if (value > peak) peak = value
+                }
+                across[row + x] = peak
+            }
+        }
+    }
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            val y0r = max(0, y - liftRadius)
+            val y1r = min(height - 1, y + liftRadius)
+            for (x in 0 until width) {
+                var peak = across[y * width + x]
+                for (yy in y0r..y1r) {
+                    val value = across[yy * width + x]
+                    if (value > peak) peak = value
+                }
+                localMax[y * width + x] = peak
+            }
+        }
+    }
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            if (y == 0 || y == height - 1) continue
+            val row = y * width
+            for (x in 1 until width - 1) {
+                val i = row + x
+                if (localMax[i] < starFloor) continue
+                val value = luma[i]
+                if (value >= 0.40f * localMax[i]) continue
+                val localSky = localSkyAround(luma, width, height, x, y, sky)
+                if (value >= localSky) continue
+                val scale = if (value > 1e-3f) localSky / value else 1f
+                red[i] *= scale
+                green[i] *= scale
+                blue[i] *= scale
+            }
+        }
+    }
+}
+
+/** Nearby sky. A dark noise pixel is ignored, and a neighbour that is itself a star is left out. */
+private fun localSkyAround(
+    luma: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    sky: Float,
+): Float {
+    val samples = FloatArray(8)
+    var found = 0
+    val reach = 6
+    val offsets = intArrayOf(
+        x - reach, y,
+        x + reach, y,
+        x, y - reach,
+        x, y + reach,
+        x - reach, y - reach,
+        x + reach, y - reach,
+        x - reach, y + reach,
+        x + reach, y + reach,
+    )
+    val starCut = sky + max(8f, sky * 0.35f)
+    var i = 0
+    while (i < offsets.size) {
+        val sx = offsets[i]
+        val sy = offsets[i + 1]
+        i += 2
+        if (sx !in 0 until width || sy !in 0 until height) continue
+        val value = luma[sy * width + sx]
+        if (value > starCut) continue
+        samples[found++] = value
+    }
+    if (found == 0) return sky
+    java.util.Arrays.sort(samples, 0, found)
+    return max(sky, samples[found / 2])
 }
 
 /** Wider sky blur when the stack is still noisy. A long quiet stack keeps the tighter blur. */

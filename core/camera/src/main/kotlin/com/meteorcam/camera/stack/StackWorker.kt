@@ -26,13 +26,18 @@ internal class StackWorker(
     maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     applyRotation: Boolean = true,
     nearestTurn: Boolean = false,
+    refineStars: Boolean = true,
     val integrating: Boolean = true,
     makeFrame: ((ShortArray) -> GradedFrame?)? = null,
     encodeFrame: ((GradedFrame) -> Unit)? = null,
     private var workspace: TimelapseWorkspace? = null,
 ) {
     private val buffer = RawFrameBuffer(capacity)
-    private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames, applyRotation, nearestTurn) else null
+    private val stack = if (integrating) {
+        RunningStack(width, height, maxUnalignedFrames, applyRotation, nearestTurn, refineStars)
+    } else {
+        null
+    }
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
     private val joined = AtomicBoolean(false)
@@ -137,11 +142,11 @@ internal class StackWorker(
         detectPool.shutdownNow()
         synchronized(detectJobs) { detectJobs.clear() }
         clearSamplePool()
+        workspace?.release()
+        // Drop the video planes first. The final sky-turn bake and the still preview need that heap.
+        workspace = null
         stack?.bakeToFirstFrame()
         stack?.releaseWorkingBuffers()
-        workspace?.release()
-        // Drop the video planes here. The still preview needs that heap.
-        workspace = null
         dark = null
         return stack ?: RunningStack(0, 0)
     }

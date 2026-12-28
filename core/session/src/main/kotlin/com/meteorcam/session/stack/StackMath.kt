@@ -30,17 +30,34 @@ fun unalignedKeepFrames(exposureNs: Long?): Int {
 
 fun clampBufferFrames(value: Int): Int = value.coerceIn(1, 8)
 
+/** Leave this much of the heap unused so a capture does not sit on the 512 MB ceiling. */
+fun heapHeadroomBytes(heapBytes: Long): Long {
+    if (heapBytes <= 0L) return 0L
+    return max(64L * 1024L * 1024L, heapBytes / 10L)
+}
+
 /**
  * Keeps the processing queue inside the heap. Each RAW copy is held until the stack and the video
  * have read it, and one more copy exists while the next frame is being copied. [reservedBytes] is
- * the stack, the dark, and the video buffers that stay alive for the whole run.
+ * the stack, the dark, and the video buffers that stay alive for the whole run. A slice of the
+ * heap stays free so later copies and the preview still have room.
  */
 fun safeBufferFrames(requested: Int, rawBytes: Long, reservedBytes: Long, heapBytes: Long): Int {
     val wanted = clampBufferFrames(requested)
     if (rawBytes <= 0L || heapBytes <= 0L) return wanted
-    val budget = heapBytes - reservedBytes - 48L * 1024L * 1024L
+    val usable = heapBytes - heapHeadroomBytes(heapBytes)
+    // Headroom already keeps a free slice. A second 32 MB cut shortened the live queue from 3 to 2.
+    val budget = usable - reservedBytes - 16L * 1024L * 1024L
     val fit = (budget / rawBytes).toInt() - 1
     return wanted.coerceAtMost(fit.coerceAtLeast(1))
+}
+
+/** Scratch used while a short-shutter stack rotates the mean: strips plus the halo of original rows. */
+fun meanRotateScratchBytes(width: Int): Long {
+    if (width <= 0) return 0L
+    val strip = width.toLong() * 64L * 6L * 6L
+    val halo = width.toLong() * 32L * 6L
+    return strip + halo
 }
 
 fun rawSample(sample: Short): Int = sample.toInt() and 0xFFFF
@@ -198,7 +215,14 @@ class RunningStack(
     private val maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     private val applyRotation: Boolean = true,
     private val nearestTurn: Boolean = false,
+    private val refineStars: Boolean = true,
 ) {
+    private companion object {
+        const val MEAN_STRIP = 64
+        const val MEAN_BATCH = 6
+        const val MEAN_HALO = 32
+    }
+
     var mean = FloatArray(width * height)
         private set
     // One unsigned 16-bit count per pixel. A 0.5 s run would need more than 9 hours to fill it.
@@ -221,8 +245,10 @@ class RunningStack(
     private var bakedAngle = 0f
     /** Orientation currently stored in [mean]. Short-shutter stacks rotate the mean onto the sky, then shift. */
     private var meanAngle = 0f
-    private var meanStrip = FloatArray(0)
-    private var countStrip = ShortArray(0)
+    private var meanStrips: Array<FloatArray> = emptyArray()
+    private var countStrips: Array<ShortArray> = emptyArray()
+    private var haloMean = FloatArray(0)
+    private var haloCount = ShortArray(0)
     private var haveStep = false
     private var anchored = false
     /** Total shift of the frame that currently owns [referenceStars]. */
@@ -286,8 +312,10 @@ class RunningStack(
     /** Drops buffers the finished mean no longer needs, so the preview can be graded inside the heap. */
     fun releaseWorkingBuffers() {
         count = ShortArray(0)
-        meanStrip = FloatArray(0)
-        countStrip = ShortArray(0)
+        meanStrips = emptyArray()
+        countStrips = emptyArray()
+        haloMean = FloatArray(0)
+        haloCount = ShortArray(0)
         hot = null
         hotFor = null
         starBins = null
@@ -306,7 +334,28 @@ class RunningStack(
      */
     fun bakeToFirstFrame() {
         if (meanAngle == 0f || mean.isEmpty()) return
-        reorientMean(-meanAngle, countAsResample = false)
+        if (reorientMeanFull(-meanAngle)) {
+            meanAngle = 0f
+            return
+        }
+        val radius = hypot(width / 2f, height / 2f).coerceAtLeast(1f)
+        val step = 1f / radius
+        while (kotlin.math.abs(meanAngle) * radius >= 1f) {
+            val delta = if (meanAngle > 0f) -step else step
+            reorientMean(delta, countAsResample = false)
+        }
+        if (meanAngle != 0f) reorientMean(-meanAngle, countAsResample = false)
+    }
+
+    /** Times one mean rotate on the current stack. Used by the phone benchmark. */
+    fun measureMeanRotateNs(): Long {
+        if (!nearestTurn || mean.isEmpty() || integrated == 0) return 0L
+        val start = System.nanoTime()
+        reorientMean(0.001f, countAsResample = false)
+        val elapsed = System.nanoTime() - start
+        reorientMean(-0.001f, countAsResample = false)
+        meanAngle = 0f
+        return elapsed
     }
 
     /** Own threads, so a long resample does not sit behind the timelapse on the common pool. */
@@ -363,18 +412,23 @@ class RunningStack(
             // A short strip is enough for the runtime to compile the resample. A full first pass
             // stayed interpreted for about a minute and dropped the rest of the run.
             if (nearestTurn) {
-                prepareMeanStrip()
-                val rows = minOf(64, height)
+                prepareMeanScratch()
+                val rows = minOf(MEAN_STRIP, height)
                 MeanReorient.copyNearestStrip(
                     mean,
                     count,
-                    meanStrip,
-                    countStrip,
+                    meanStrips[0],
+                    countStrips[0],
                     width,
                     height,
                     0,
                     rows,
                     0.002f,
+                    0,
+                    haloMean,
+                    haloCount,
+                    0,
+                    0,
                 )
             } else {
                 val scratch = ShortArray(width * height)
@@ -399,6 +453,7 @@ class RunningStack(
             dark = dark,
             hot = hotMaskFor(dark),
             workers = 4,
+            refine = refineStars,
         )
     }
 
@@ -626,36 +681,100 @@ class RunningStack(
         rotatedFrames += 1
     }
 
-    private fun prepareMeanStrip() {
-        val strip = width * 64
-        if (meanStrip.size != strip) {
-            meanStrip = FloatArray(strip)
-            countStrip = ShortArray(strip)
+    private fun prepareMeanScratch() {
+        val strip = width * MEAN_STRIP
+        if (meanStrips.size != MEAN_BATCH || meanStrips[0].size != strip) {
+            meanStrips = Array(MEAN_BATCH) { FloatArray(strip) }
+            countStrips = Array(MEAN_BATCH) { ShortArray(strip) }
         }
-        meanStrip[0] = 0f
+        val halo = width * MEAN_HALO
+        if (haloMean.size != halo) {
+            haloMean = FloatArray(halo)
+            haloCount = ShortArray(halo)
+        }
+        meanStrips[0][0] = 0f
+    }
+
+    private fun reorientMeanFull(delta: Float): Boolean {
+        if (delta == 0f || mean.isEmpty()) return true
+        return try {
+            val dstMean = FloatArray(mean.size)
+            val dstCount = ShortArray(count.size)
+            parallelStackRows(height) { from, to ->
+                MeanReorient.copyNearestFull(
+                    mean,
+                    count,
+                    dstMean,
+                    dstCount,
+                    width,
+                    height,
+                    from,
+                    to,
+                    -delta,
+                )
+            }
+            mean = dstMean
+            count = dstCount
+            true
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            false
+        }
     }
 
     private fun reorientMean(delta: Float, countAsResample: Boolean) {
         if (delta == 0f || mean.isEmpty()) return
-        prepareMeanStrip()
+        prepareMeanScratch()
         val angle = -delta
-        var y = 0
-        while (y < height) {
-            val rows = minOf(64, height - y)
-            MeanReorient.copyNearestStrip(
-                mean,
-                count,
-                meanStrip,
-                countStrip,
-                width,
-                height,
-                y,
-                y + rows,
-                angle,
-            )
-            System.arraycopy(meanStrip, 0, mean, y * width, rows * width)
-            System.arraycopy(countStrip, 0, count, y * width, rows * width)
-            y += rows
+        var batchStart = 0
+        var haloFrom = 0
+        var haloRows = 0
+        while (batchStart < height) {
+            val batchEnd = minOf(height, batchStart + MEAN_STRIP * MEAN_BATCH)
+            val strips = (batchEnd - batchStart + MEAN_STRIP - 1) / MEAN_STRIP
+            val tasks = ArrayList<java.util.concurrent.Future<*>>(strips)
+            for (strip in 0 until strips) {
+                val from = batchStart + strip * MEAN_STRIP
+                val to = minOf(batchEnd, from + MEAN_STRIP)
+                val destMean = meanStrips[strip]
+                val destCount = countStrips[strip]
+                val savedHaloFrom = haloFrom
+                val savedHaloRows = haloRows
+                tasks += rowPool.submit {
+                    MeanReorient.copyNearestStrip(
+                        mean,
+                        count,
+                        destMean,
+                        destCount,
+                        width,
+                        height,
+                        from,
+                        to,
+                        angle,
+                        batchStart,
+                        haloMean,
+                        haloCount,
+                        savedHaloFrom,
+                        savedHaloRows,
+                    )
+                }
+            }
+            for (task in tasks) task.get()
+            val nextHaloFrom = max(0, batchEnd - MEAN_HALO)
+            val nextHaloRows = batchEnd - nextHaloFrom
+            if (nextHaloRows > 0) {
+                System.arraycopy(mean, nextHaloFrom * width, haloMean, 0, nextHaloRows * width)
+                System.arraycopy(count, nextHaloFrom * width, haloCount, 0, nextHaloRows * width)
+            }
+            for (strip in 0 until strips) {
+                val from = batchStart + strip * MEAN_STRIP
+                val rows = minOf(batchEnd, from + MEAN_STRIP) - from
+                System.arraycopy(meanStrips[strip], 0, mean, from * width, rows * width)
+                System.arraycopy(countStrips[strip], 0, count, from * width, rows * width)
+            }
+            haloFrom = nextHaloFrom
+            haloRows = nextHaloRows
+            batchStart = batchEnd
         }
         meanAngle += delta
         if (countAsResample) rotatedFrames += 1
@@ -898,6 +1017,7 @@ fun detectStars(
     scratchOut: IntArray? = null,
     hot: HotMask? = null,
     workers: Int = 6,
+    refine: Boolean = true,
 ): List<Star> {
     val binsWide = width / bin
     val binsHigh = height / bin
@@ -957,11 +1077,16 @@ fun detectStars(
                 }
                 if (!brightest) break
             }
-            if (brightest && standsOutLocally(bins, binsWide, binsHigh, binX, binY, value)) {
+            if (brightest && (!refine || standsOutLocally(bins, binsWide, binsHigh, binX, binY, value))) {
                 val coarseX = binX * bin + bin / 2
                 val coarseY = binY * bin + bin / 2
-                val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
-                if (refined != null) peaks += refined
+                if (!refine) {
+                    val cheap = cheapRefineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
+                    if (cheap != null) peaks += cheap
+                } else {
+                    val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
+                    if (refined != null) peaks += refined
+                }
             }
         }
     }
@@ -988,6 +1113,71 @@ internal fun keepSpreadStars(peaks: List<Star>, width: Int, height: Int, limit: 
     val extra = peaks.filter { star -> spread.none { it.x == star.x && it.y == star.y } }
         .sortedByDescending { it.score }
     return (spread + extra).take(limit)
+}
+
+/**
+ * Light-path lock. The 4-pixel bin centre can sit 2 pixels off the star, which broke the
+ * lock on a 0.5 s run. A 7×7 centroid is enough to put the peak back on the star, without
+ * the wider window and blob checks of the full refine.
+ */
+private fun cheapRefineStar(
+    samples: ShortArray,
+    width: Int,
+    height: Int,
+    coarseX: Int,
+    coarseY: Int,
+    score: Int,
+    dark: ShortArray?,
+    hot: HotMask?,
+): Star? {
+    val radius = 3
+    if (coarseX < radius || coarseY < radius || coarseX >= width - radius || coarseY >= height - radius) {
+        return Star(coarseX.toFloat(), coarseY.toFloat(), score)
+    }
+    var peak = Float.NEGATIVE_INFINITY
+    var peakX = coarseX
+    var peakY = coarseY
+    var border = 0f
+    var borderCount = 0
+    for (y in coarseY - radius..coarseY + radius) {
+        val row = y * width
+        for (x in coarseX - radius..coarseX + radius) {
+            val index = row + x
+            if (hot != null && hot[index]) continue
+            val value = lightAt(samples, dark, index)
+            if (value > peak) {
+                peak = value
+                peakX = x
+                peakY = y
+            }
+            if (x == coarseX - radius || x == coarseX + radius || y == coarseY - radius || y == coarseY + radius) {
+                border += value
+                borderCount += 1
+            }
+        }
+    }
+    if (peak <= 0f || borderCount == 0) return null
+    if (hot != null && hot[peakY * width + peakX]) return null
+    val background = border / borderCount
+    if (peak <= background + 1f) return null
+    val floor = background + (peak - background) * 0.35f
+    var weight = 0.0
+    var sumX = 0.0
+    var sumY = 0.0
+    for (y in peakY - radius..peakY + radius) {
+        if (y !in 0 until height) continue
+        val row = y * width
+        for (x in peakX - radius..peakX + radius) {
+            if (x !in 0 until width) continue
+            val value = lightAt(samples, dark, row + x) - floor
+            if (value <= 0f) continue
+            weight += value
+            sumX += value * x
+            sumY += value * y
+        }
+    }
+    if (weight <= 0.0) return Star(peakX.toFloat(), peakY.toFloat(), score)
+    return Star((sumX / weight).toFloat(), (sumY / weight).toFloat(), score)
 }
 
 /**
@@ -1720,21 +1910,36 @@ fun stackFileBytes(width: Int, height: Int): Long {
  * the size of the selected RAW. The pattern is bright enough for star alignment.
  */
 fun benchmarkField(width: Int, height: Int): ShortArray {
-    val samples = ShortArray(width * height) { 40 }
-    if (width < 16 || height < 16) return samples
-    val places = listOf(
-        width / 5 to height / 5,
-        width / 2 to height / 5,
-        width / 5 to height / 2,
-        width * 3 / 5 to height * 3 / 5,
-        width * 4 / 5 to height / 2,
-    )
-    for ((cx, cy) in places) {
-        val x = (cx / 4) * 4 + 2
-        val y = (cy / 4) * 4 + 2
-        if (x !in 2 until width - 2 || y !in 2 until height - 2) continue
-        samples[y * width + x] = 12000
+    val samples = ShortArray(width * height)
+    if (width < 16 || height < 16) {
+        samples.fill(40)
+        return samples
     }
+    // A noisy sky with winged stars is closer to a live frame than five lone peaks.
+    var seed = 1
+    for (i in samples.indices) {
+        seed = seed * 1_103_515_245 + 12_345
+        samples[i] = (46 + ((seed ushr 16) and 7)).toShort()
+    }
+    var starY = height / 8
+    while (starY < height - 8) {
+        var starX = width / 8
+        while (starX < width - 8) {
+            val x = (starX / 4) * 4 + 2
+            val y = (starY / 4) * 4 + 2
+            if (x in 2 until width - 2 && y in 2 until height - 2) {
+                samples[y * width + x] = 12000
+                samples[y * width + x - 1] = 1800
+                samples[y * width + x + 1] = 1800
+                samples[(y - 1) * width + x] = 1800
+                samples[(y + 1) * width + x] = 1800
+            }
+            starX += (width / 7).coerceAtLeast(8)
+        }
+        starY += (height / 6).coerceAtLeast(8)
+    }
+    samples[(height / 3) * width + width / 3] = 20000
+    samples[(height * 2 / 3) * width + width * 2 / 3] = 20000
     return samples
 }
 

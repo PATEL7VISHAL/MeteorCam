@@ -221,7 +221,21 @@ class CaptureCoordinator(private val context: Context) {
                 _viewMeter.value = clampViewMeter(meter, camera)
             }
             refreshFiles()
+            maybeStartBenchmark()
         }
+    }
+
+    private fun maybeStartBenchmark() {
+        val camera = selectedCamera() ?: return
+        val raw = camera.selectedRaw ?: return
+        val measured = _throughput.value
+        val current = measured != null &&
+            measured.schemaVersion >= 6 &&
+            measured.cameraId == camera.cameraId &&
+            measured.rawWidth == raw.width &&
+            measured.rawHeight == raw.height &&
+            measured.fullFrameNs > 0L
+        if (!current) runPhoneBenchmark()
     }
 
     fun refreshFit(report: DeviceCapabilityReport? = _capability.value) {
