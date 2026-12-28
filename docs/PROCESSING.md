@@ -13,11 +13,11 @@ Both can run together. That is the normal session.
 
 ```text
 app/                  screens only. Camera, Photos, Dark, Settings.
-core/camera/          talks to the phone camera, writes the video file, copies pixels
-core/session/         the rules: settings, star alignment, the running mean, reports
+core/camera/          talks to the phone camera, writes the video file, copies pixels, fine-tunes a saved session
+core/session/         the rules: settings, star alignment, the running mean, stacked DNG, fine-tune math, reports
 ```
 
-`core/session` has no Android imports. The stacking math, dark matching, and “what is a dropped frame” live there. If you change how a meteor is kept, or how a dark is chosen, start in `core/session`. If you change how fast frames are pulled off the camera, or how the video is encoded, start in `core/camera`.
+`core/session` has no Android imports. The stacking math, dark matching, stacked DNG writing, fine-tune math, and “what is a dropped frame” live there. If you change how a meteor is kept, or how a dark is chosen, start in `core/session`. If you change how fast frames are pulled off the camera, or how the video is encoded, start in `core/camera`. After a session is saved, Photos can fine-tune the photo, stacked RAW, or timelapse. That path is `SkyFineTune.kt` and `core/camera/.../finetune/`.
 
 `ARCHITECTURE.md` is an earlier note about modules. Where it disagrees with this file, follow this file.
 
@@ -242,6 +242,6 @@ The values live as the defaults of `UserSettings` in `core/session/src/main/kotl
 
 ## Libraries
 
-The app’s own source is MIT. See the repository `LICENSE`.
+The app’s own source is GNU GPL v3 only. See the repository `LICENSE` and `NOTICE`.
 
 It is built against AndroidX, Jetpack Compose, Kotlin coroutines, and kotlinx.serialization. Those are shipped under the Apache License 2.0 and stay under that license. This repository does not vendor their source. Google Camera, GCam ports, and Siril are credited in the README as the reason the app exists. None of their code is included.

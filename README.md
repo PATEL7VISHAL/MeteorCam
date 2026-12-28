@@ -175,7 +175,7 @@ The project is still evolving. Performance, camera compatibility, and processing
 
 On a first launch the shutter starts at 0.5 s, ISO 400, and infinity focus. Timelapse is on, playback is 24, capture pace is Max, and the shutter sound is on. A phone that already has saved settings keeps those.
 
-How capture, stacking, and the hybrid CPU stack / GPU timelapse path work is in [docs/PROCESSING.md](docs/PROCESSING.md). `ARCHITECTURE.md` is the older module note.
+How capture, stacking, and the hybrid CPU stack / GPU timelapse path work is in [docs/PROCESSING.md](docs/PROCESSING.md). `ARCHITECTURE.md` is the module note.
 
 ## License
 
