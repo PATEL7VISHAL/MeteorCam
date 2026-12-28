@@ -573,11 +573,41 @@ class StackMathTest {
         val near = green[cy * width + cx + 1]
         val neighbour = green[cy * width + cx + 6]
         assertTrue("core $core", core > 200f)
-        assertTrue("near wing $near", near in 16f..40f)
-        assertTrue("far wing $wing", wing < 18f)
+        assertTrue("near wing $near", near in 20f..50f)
+        assertTrue("far wing $wing", wing < 22f)
         assertTrue("neighbour star $neighbour", neighbour > 30f)
         assertTrue("core stayed a peak $core vs $near", core > near + 80f)
         assertEquals(skyBefore, red[8 * width + 8], 0.01f)
+    }
+
+    @Test
+    fun gradedStarSkirtStaysAtLeastAsBrightAsTheSky() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 10f }
+        val green = FloatArray(width * height) { 12f }
+        val blue = FloatArray(width * height) { 9f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 70f)
+        put(cx - 1, cy, 68f)
+        put(cx, cy + 1, 66f)
+        put(cx, cy - 1, 64f)
+        put(cx + 2, cy, 42f)
+        put(cx + 3, cy, 28f)
+        val pixels = com.meteorcam.session.stack.astroGrade(red, green, blue, width, height)
+        fun luma(i: Int) = ((pixels[i] shr 16 and 0xFF) + (pixels[i] shr 8 and 0xFF) + (pixels[i] and 0xFF)) / 3
+        val sky = luma(8 * width + 8)
+        val skirt = luma(cy * width + cx + 3)
+        assertTrue("skirt $skirt vs sky $sky", skirt >= sky - 2)
+        assertTrue("core ${luma(cy * width + cx)}", luma(cy * width + cx) > 150)
     }
 
     @Test
@@ -717,8 +747,6 @@ class StackMathTest {
         val odd = com.meteorcam.session.stack.cropRectFor(101, 75, 2)!!
         assertTrue(odd.x % 2 == 0 && odd.y % 2 == 0 && odd.width % 2 == 0 && odd.height % 2 == 0)
         assertNull(com.meteorcam.session.stack.cropRectFor(100, 100, 1))
-        assertEquals(8, com.meteorcam.session.stack.stillEdgeCropPx(0f))
-        assertEquals(12, com.meteorcam.session.stack.stillEdgeCropPx(3.2f))
     }
 
     @Test

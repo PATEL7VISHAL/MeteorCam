@@ -492,7 +492,6 @@ internal fun writeStackPreview(
     darkSubtracted: Boolean = true,
     fullResolution: Boolean = true,
     releaseMean: (() -> Unit)? = null,
-    edgeCropPx: Int = 8,
 ) {
     if (width < 4 || height < 4 || mean.size < width * height) return
     val bias = if (darkSubtracted) 0f else blackLevel
@@ -500,7 +499,7 @@ internal fun writeStackPreview(
         try {
             writeGradedPreview(
                 store, file, mean, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
-                bin = false, releaseMean = releaseMean, edgeCropPx = edgeCropPx,
+                bin = false, releaseMean = releaseMean,
             )
             return
         } catch (_: OutOfMemoryError) {
@@ -514,7 +513,7 @@ internal fun writeStackPreview(
     }
     writeGradedPreview(
         store, file, source, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
-        bin = true, releaseMean = if (source === mean) releaseMean else null, edgeCropPx = edgeCropPx,
+        bin = true, releaseMean = if (source === mean) releaseMean else null,
     )
 }
 
@@ -531,7 +530,6 @@ private fun writeGradedPreview(
     bias: Float,
     bin: Boolean,
     releaseMean: (() -> Unit)? = null,
-    edgeCropPx: Int = 8,
 ) {
     val pattern = colorFilter ?: "RGGB"
     val outWidth = if (bin) width / 2 else width
@@ -587,27 +585,12 @@ private fun writeGradedPreview(
                 bitmap = scaled
             }
         }
-        val cropped = cropStillEdges(bitmap, if (bin) edgeCropPx * 2 else edgeCropPx)
-        if (cropped !== bitmap) {
-            bitmap.recycle()
-            bitmap = cropped
-        }
         store.writeAtomically(file) { output ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
         }
     } finally {
         bitmap.recycle()
     }
-}
-
-private fun cropStillEdges(bitmap: Bitmap, inset: Int): Bitmap {
-    if (inset <= 0) return bitmap
-    val width = bitmap.width - 2 * inset
-    val height = bitmap.height - 2 * inset
-    if (width < 16 || height < 16) return bitmap
-    val evenWidth = width - width % 2
-    val evenHeight = height - height % 2
-    return Bitmap.createBitmap(bitmap, inset, inset, evenWidth, evenHeight)
 }
 
 private fun calibrated(value: Float, bias: Float, levelScale: Float): Float = (value - bias) * levelScale

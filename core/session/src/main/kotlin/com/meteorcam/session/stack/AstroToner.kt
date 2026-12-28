@@ -351,7 +351,7 @@ fun compressStarWings(
     val sigma = sampledSigma(luma, width, height, sky)
     val starFloor = sky + 7f * sigma
     val wingFloor = sky + sigma
-    val radius = 8
+    val radius = 4
     parallelRows(height) { y0, y1 ->
         for (y in y0 until y1) {
             val row = y * width
@@ -390,10 +390,10 @@ fun compressStarWings(
                 val peak = localMax[i]
                 if (peak < starFloor) continue
                 val value = luma[i]
-                if (value >= 0.55f * peak || value <= wingFloor) continue
+                if (value >= 0.40f * peak || value <= wingFloor) continue
                 // A nearby faint star is its own peak, so its core stays.
                 if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
-                val compressed = sky + (value - sky) * 0.22f
+                val compressed = sky + (value - sky) * 0.40f
                 val scale = if (value > 1e-3f) compressed / value else 1f
                 red[i] *= scale
                 green[i] *= scale

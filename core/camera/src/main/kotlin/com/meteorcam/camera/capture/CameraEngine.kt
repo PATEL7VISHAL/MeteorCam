@@ -1026,7 +1026,6 @@ class CameraEngine(
                         blackLevel = blackLevelOf(camera.blackLevelPattern),
                         darkSubtracted = darkSubtracted,
                         releaseMean = { stack.releaseMean() },
-                        edgeCropPx = com.meteorcam.session.stack.stillEdgeCropPx(stack.maxAlignShiftPx),
                     )
                 } catch (error: OutOfMemoryError) {
                     System.gc()
@@ -1048,7 +1047,6 @@ class CameraEngine(
                             darkSubtracted = darkSubtracted,
                             fullResolution = false,
                             releaseMean = { stack.releaseMean() },
-                            edgeCropPx = com.meteorcam.session.stack.stillEdgeCropPx(stack.maxAlignShiftPx),
                         )
                     } catch (retry: Throwable) {
                         notes += "Stack preview was not written: ${retry.message}"

@@ -220,9 +220,6 @@ class RunningStack(
     /** Frames placed with the full sky-turn resample, rather than the fast shift. */
     var rotatedFrames: Int = 0
         private set
-    /** Largest alignment shift or corner turn seen while stacking, in pixels. */
-    var maxAlignShiftPx: Float = 0f
-        private set
     private var hotFor: ShortArray? = null
     private var hot: HotMask? = null
     private var starBins: IntArray? = null
@@ -504,8 +501,6 @@ class RunningStack(
      */
     private fun accumulateAligned(samples: ShortArray, dark: ShortArray?, shiftX: Float, shiftY: Float, angle: Float) {
         val radius = hypot(width / 2f, height / 2f)
-        val moved = max(hypot(shiftX, shiftY), abs(angle) * radius)
-        if (moved > maxAlignShiftPx) maxAlignShiftPx = moved
         if (abs(angle) * radius < 1.0f) {
             accumulate(samples, dark, kotlin.math.round(shiftX).toInt(), kotlin.math.round(shiftY).toInt())
             return
@@ -1186,12 +1181,6 @@ fun cropRectFor(width: Int, height: Int, factor: Int): CropRect? {
     val ch = (height / factor) and 1.inv()
     if (cw < 2 || ch < 2) return null
     return CropRect(((width - cw) / 2) and 1.inv(), ((height - ch) / 2) and 1.inv(), cw, ch)
-}
-
-/** Even crop that removes the unread rim after alignment, plus the pink sensor edge. */
-fun stillEdgeCropPx(maxAlignShiftPx: Float): Int {
-    val inset = kotlin.math.ceil(maxAlignShiftPx + 8f).toInt().coerceAtLeast(8)
-    return inset + inset % 2
 }
 
 fun cropFloats(source: FloatArray, width: Int, rect: CropRect): FloatArray {

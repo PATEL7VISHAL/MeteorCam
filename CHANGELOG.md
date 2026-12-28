@@ -15,5 +15,5 @@
 - Empty-sky colour is smoothed from red-minus-green and blue-minus-green, while star colour stays sharp.
 - During capture the master dark is held as 16-bit fixed point. The library file stays float. On a full Pixel 6a RAW this keeps about 24 MB less RAM.
 - A long stack follows the sky turn on every frame after the first pixel of corner motion, so edge stars stay points. A shutter under 1 s uses the nearest same-colour sample so a 0.5 s run keeps up.
-- The still pulls star wings back toward the sky, sharpens star cores, blurs blotchy sky grain, and crops the unread rim. Optical and video stabilisation stay off.
+- The still pulls star wings back toward the sky, sharpens star cores, and blurs blotchy sky grain. Optical and video stabilisation stay off. The still stays the full sensor frame.
 - A short timelapse plays at 10 frames a second, holds later frames on the first sky level, and writes BT.709 limited-range video.
