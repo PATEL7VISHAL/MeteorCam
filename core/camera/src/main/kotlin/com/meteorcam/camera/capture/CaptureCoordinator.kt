@@ -836,9 +836,13 @@ class CaptureCoordinator(private val context: Context) {
             expected,
         ) ?: return false
         val samples = if (crop != null) com.meteorcam.session.stack.cropFloats(data, rawWidth, crop) else data
+        val width = if (crop != null) rawWidth else choice.record.width
+        val height = if (crop != null) rawHeight else choice.record.height
         return com.meteorcam.session.stack.darkLooksCovered(
             samples,
             com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
+            width,
+            height,
         )
     }
 

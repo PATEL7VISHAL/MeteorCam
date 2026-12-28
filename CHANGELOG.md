@@ -17,3 +17,4 @@
 - A long stack follows the sky turn on every frame after the first pixel of corner motion, so edge stars stay points. A shutter under 1 s uses the nearest same-colour sample so a 0.5 s run keeps up.
 - The still pulls star wings back toward the sky, sharpens star cores, and blurs blotchy sky grain. Optical and video stabilisation stay off. The still stays the full sensor frame.
 - A short timelapse plays at 10 frames a second, holds later frames on the first sky level, and writes BT.709 limited-range video.
+- Star lock waits for the first frame with enough stars, skips hot pixels and lone bright dots, and matches each reference star only once. A dark with a light leak or a bright rim is not subtracted. Fine-tune marks stars before it removes noise dots.

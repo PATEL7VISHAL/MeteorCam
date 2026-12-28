@@ -338,7 +338,7 @@ class CameraEngine(
                 if (data != null && matchCrop != null) cropFloats(data, raw.width, matchCrop) else data
             }
             val blackLevel = blackLevelOf(camera.blackLevelPattern)
-            val darkCovered = loadedDark != null && darkLooksCovered(loadedDark, blackLevel)
+            val darkCovered = loadedDark != null && darkLooksCovered(loadedDark, blackLevel, outWidth, outHeight)
             val darkFileMissing = darkMatch != null && loadedDark == null
             // Keep the master dark in 16-bit fixed point while capturing. The library file stays float.
             val darkSamples = if (darkCovered) loadedDark?.let { packDark(it) } else null
@@ -986,7 +986,7 @@ class CameraEngine(
                 store.writeDarkRecord(darkDir, rated)
                 notes += "Master dark ${rated.id} saved from ${stack.integrated} frames at ${rated.width}x${rated.height}."
                 notes += "Dark quality ${quality.score}/100, ${quality.label.lowercase()}."
-                if (!darkLooksCovered(stack.mean, blackLevelOf(camera.blackLevelPattern))) {
+                if (!darkLooksCovered(stack.mean, blackLevelOf(camera.blackLevelPattern), stack.width, stack.height)) {
                     notes += "This master dark is brighter than a covered lens. Cover the lens fully and capture it again."
                 }
             } else {

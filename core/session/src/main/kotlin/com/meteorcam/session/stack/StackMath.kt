@@ -64,9 +64,21 @@ fun darkSample(dark: ShortArray, index: Int): Float =
  * A covered dark sits near the sensor black level. A leak, an uncovered lens, or a lit room
  * lifts the median well above that floor, and subtracting it drives the sky negative.
  */
-fun darkLooksCovered(dark: FloatArray, blackLevel: Float): Boolean {
+fun darkLooksCovered(
+    dark: FloatArray,
+    blackLevel: Float,
+    width: Int = 0,
+    height: Int = 0,
+): Boolean {
     if (dark.size < 16) return false
-    return measureDarkQuality(dark, blackLevel).median <= blackLevel.coerceAtLeast(0f) + 16f
+    val quality = measureDarkQuality(dark, blackLevel, width, height)
+    val black = blackLevel.coerceAtLeast(0f)
+    // The median catches an uncovered lens. The high percentile and rim catch a leak
+    // that still leaves most of the frame dark.
+    if (quality.median > black + 16f) return false
+    if (quality.high > black + 40f) return false
+    if (width >= 16 && height >= 16 && quality.edgeLift > 24f) return false
+    return true
 }
 
 /**
@@ -208,6 +220,8 @@ class RunningStack(
     private var framesOnReference = 0
     /** Unmatched frames kept since the last good lock. The reference stays on that lock. */
     private var keptUnaligned = 0
+    /** Frames stacked before the first star lock. They are dropped if a later frame locks. */
+    private var pendingUnaligned = 0
     /** Times the star lock broke. One meteor, plane, or bump is one event, even across several frames. */
     var motionEvents: Int = 0
         private set
@@ -337,12 +351,31 @@ class RunningStack(
             integrated += 1
             return AddResult(true, 0, 0, null)
         }
-        val stars = detectStars(samples, width, height, dark = dark, binsOut = starBins(), scratchOut = starScratch())
+        val hotMask = if (dark != null && dark.size == pixels) hotPixels(dark) else null
+        val stars = detectStars(
+            samples,
+            width,
+            height,
+            dark = dark,
+            binsOut = starBins(),
+            scratchOut = starScratch(),
+            hot = hotMask,
+        )
         if (!anchored) {
             if (stars.size < 3) {
+                // Keep a fallback mean in case the run never locks. A later lock drops these frames
+                // so the stack does not mix unaligned and aligned pictures.
                 accumulate(samples, dark, 0, 0)
                 integrated += 1
+                pendingUnaligned += 1
                 return AddResult(true, 0, 0, null)
+            }
+            if (pendingUnaligned > 0) {
+                mean.fill(0f)
+                count.fill(0)
+                integrated = 0
+                pendingUnaligned = 0
+                rotatedFrames = 0
             }
             referenceStars = stars
             anchorStars = stars
@@ -744,7 +777,7 @@ class RunningStack(
 }
 
 /** Packed hot-pixel flags. One bit per sensor pixel instead of a BooleanArray byte. */
-internal class HotMask(size: Int) {
+class HotMask(size: Int) {
     private val bits = LongArray((size + 63) ushr 6)
 
     operator fun get(index: Int): Boolean =
@@ -763,6 +796,7 @@ fun detectStars(
     dark: ShortArray? = null,
     binsOut: IntArray? = null,
     scratchOut: IntArray? = null,
+    hot: HotMask? = null,
 ): List<Star> {
     val binsWide = width / bin
     val binsHigh = height / bin
@@ -784,12 +818,14 @@ fun detectStars(
                     val end = x + bin
                     while (x < end) {
                         val index = row + x
-                        val light = if (darkSamples == null) {
-                            rawSample(samples[index])
-                        } else {
-                            rawSample(samples[index]) - darkSample(darkSamples, index).toInt()
+                        if (hot == null || !hot[index]) {
+                            val light = if (darkSamples == null) {
+                                rawSample(samples[index])
+                            } else {
+                                rawSample(samples[index]) - darkSample(darkSamples, index).toInt()
+                            }
+                            if (light > 0) sum += light
                         }
-                        if (light > 0) sum += light
                         x += 1
                     }
                     bins[binRow + binX] += sum
@@ -821,7 +857,7 @@ fun detectStars(
             if (brightest) {
                 val coarseX = binX * bin + bin / 2
                 val coarseY = binY * bin + bin / 2
-                val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples)
+                val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
                 if (refined != null) peaks += refined
             }
         }
@@ -865,6 +901,7 @@ private fun refineStar(
     coarseY: Int,
     score: Int,
     dark: ShortArray?,
+    hot: HotMask?,
 ): Star? {
     val radius = 6
     if (coarseX < radius || coarseY < radius || coarseX >= width - radius || coarseY >= height - radius) {
@@ -879,7 +916,9 @@ private fun refineStar(
     for (y in coarseY - radius..coarseY + radius) {
         val row = y * width
         for (x in coarseX - radius..coarseX + radius) {
-            val value = lightAt(samples, dark, row + x)
+            val index = row + x
+            if (hot != null && hot[index]) continue
+            val value = lightAt(samples, dark, index)
             if (value > peak) {
                 peak = value
                 peakX = x
@@ -895,12 +934,15 @@ private fun refineStar(
         }
     }
     if (peak <= 0f || borderCount == 0) return null
+    if (hot != null && hot[peakY * width + peakX]) return null
     // A very wide flat core is a disk or a lamp. A saturated star on this sensor can cover
     // more than a few pixels, and dropping those peaks leaves too few stars to measure the sky turn.
     if (peakCount > 16) return null
     val background = border / borderCount
     // A flat bright disk, or a bin inside one, has no compact peak to lock onto.
     if (peak <= background + 1f) return null
+    // A hot pixel is one bright site. A real star, even a tight one, lifts a neighbour.
+    if (isolatedImpulse(samples, dark, hot, width, height, peakX, peakY, peak, background)) return null
     val floor = background + (peak - background) * 0.35f
     var weight = 0.0
     var sumX = 0.0
@@ -940,6 +982,42 @@ private fun refineStar(
     val radiusPx = kotlin.math.sqrt(sumR2 / weight)
     if (radiusPx > 7.0) return null
     return Star(cx, cy, score)
+}
+
+/**
+ * True when the peak sits alone. Same-colour neighbours two pixels away, and the eight
+ * touching pixels, stay near the local sky. A faint star with any wing is kept.
+ */
+private fun isolatedImpulse(
+    samples: ShortArray,
+    dark: ShortArray?,
+    hot: HotMask?,
+    width: Int,
+    height: Int,
+    peakX: Int,
+    peakY: Int,
+    peak: Float,
+    background: Float,
+): Boolean {
+    val rise = peak - background
+    if (rise < 8f) return false
+    val support = background + 0.20f * rise
+    fun lit(x: Int, y: Int): Boolean {
+        if (x !in 0 until width || y !in 0 until height) return false
+        val index = y * width + x
+        if (hot != null && hot[index]) return false
+        return lightAt(samples, dark, index) > support
+    }
+    if (lit(peakX - 1, peakY) || lit(peakX + 1, peakY) || lit(peakX, peakY - 1) || lit(peakX, peakY + 1)) {
+        return false
+    }
+    if (lit(peakX - 1, peakY - 1) || lit(peakX + 1, peakY - 1) || lit(peakX - 1, peakY + 1) || lit(peakX + 1, peakY + 1)) {
+        return false
+    }
+    if (lit(peakX - 2, peakY) || lit(peakX + 2, peakY) || lit(peakX, peakY - 2) || lit(peakX, peakY + 2)) {
+        return false
+    }
+    return true
 }
 
 private fun lightAt(samples: ShortArray, dark: ShortArray?, index: Int): Float {
@@ -1011,30 +1089,12 @@ fun translation(
     windowPx: Int = maxShiftPx,
 ): Pair<Float, Float>? {
     if (reference.size < 3 || current.size < 3) return null
-    val shiftsX = ArrayList<Float>()
-    val shiftsY = ArrayList<Float>()
-    val maxDistance = maxShiftPx.toFloat() * maxShiftPx
-    for (star in current) {
-        var best = Float.MAX_VALUE
-        var bestX = 0f
-        var bestY = 0f
-        var found = false
-        for (origin in reference) {
-            val dx = star.x - origin.x
-            val dy = star.y - origin.y
-            if (abs(dx - hintX) > windowPx || abs(dy - hintY) > windowPx) continue
-            val distance = dx * dx + dy * dy
-            if (distance <= maxDistance && distance < best) {
-                best = distance
-                bestX = dx
-                bestY = dy
-                found = true
-            }
-        }
-        if (found) {
-            shiftsX += bestX
-            shiftsY += bestY
-        }
+    val matches = uniqueStarMatches(reference, current, maxShiftPx, hintX.toFloat(), hintY.toFloat(), windowPx.toFloat())
+    val shiftsX = ArrayList<Float>(matches.size)
+    val shiftsY = ArrayList<Float>(matches.size)
+    for (match in matches) {
+        shiftsX += match.dx
+        shiftsY += match.dy
     }
     if (shiftsX.size < 3) return null
     shiftsX.sort()
@@ -1049,6 +1109,67 @@ fun translation(
     val needed = if (shiftsX.size >= 4) 4 else 3
     if (agreeing < needed) return null
     return medianX to medianY
+}
+
+private class StarMatch(val ref: Star, val cur: Star, val dx: Float, val dy: Float, val distance: Float)
+
+/**
+ * Each current star takes the nearest free reference star. A reference star is used once.
+ * A match is dropped when a second reference star is almost as close.
+ */
+private fun uniqueStarMatches(
+    reference: List<Star>,
+    current: List<Star>,
+    maxShiftPx: Int,
+    hintX: Float,
+    hintY: Float,
+    windowPx: Float,
+): List<StarMatch> {
+    val maxDistance = maxShiftPx.toFloat() * maxShiftPx
+    val candidates = ArrayList<StarMatch>()
+    for (star in current) {
+        var best = Float.MAX_VALUE
+        var second = Float.MAX_VALUE
+        var bestRef: Star? = null
+        var bestX = 0f
+        var bestY = 0f
+        for (origin in reference) {
+            val dx = star.x - origin.x
+            val dy = star.y - origin.y
+            if (abs(dx - hintX) > windowPx || abs(dy - hintY) > windowPx) continue
+            val distance = dx * dx + dy * dy
+            if (distance > maxDistance) continue
+            if (distance < best) {
+                second = best
+                best = distance
+                bestRef = origin
+                bestX = dx
+                bestY = dy
+            } else if (distance < second) {
+                second = distance
+            }
+        }
+        val origin = bestRef ?: continue
+        if (second < Float.MAX_VALUE && sqrt(second) <= sqrt(best) + 1.5f) continue
+        candidates += StarMatch(origin, star, bestX, bestY, best)
+    }
+    candidates.sortBy { it.distance }
+    val usedRef = BooleanArray(reference.size)
+    val usedCur = BooleanArray(current.size)
+    val refIndex = HashMap<Star, Int>(reference.size)
+    val curIndex = HashMap<Star, Int>(current.size)
+    for (i in reference.indices) refIndex[reference[i]] = i
+    for (i in current.indices) curIndex[current[i]] = i
+    val matched = ArrayList<StarMatch>()
+    for (candidate in candidates) {
+        val ri = refIndex[candidate.ref] ?: continue
+        val ci = curIndex[candidate.cur] ?: continue
+        if (usedRef[ri] || usedCur[ci]) continue
+        usedRef[ri] = true
+        usedCur[ci] = true
+        matched += candidate
+    }
+    return matched
 }
 
 /**
@@ -1091,28 +1212,16 @@ fun rotationStep(
     shiftY: Float,
     windowPx: Float = 4f,
 ): Float {
-    val refX = ArrayList<Float>()
-    val refY = ArrayList<Float>()
-    val curX = ArrayList<Float>()
-    val curY = ArrayList<Float>()
-    for (star in current) {
-        var best = Float.MAX_VALUE
-        var origin: Star? = null
-        for (candidate in reference) {
-            val dx = star.x - candidate.x
-            val dy = star.y - candidate.y
-            if (abs(dx - shiftX) > windowPx || abs(dy - shiftY) > windowPx) continue
-            val distance = dx * dx + dy * dy
-            if (distance < best) {
-                best = distance
-                origin = candidate
-            }
-        }
-        val matched = origin ?: continue
-        refX += matched.x
-        refY += matched.y
-        curX += star.x
-        curY += star.y
+    val matches = uniqueStarMatches(reference, current, MAX_ALIGNMENT_SHIFT_PX, shiftX, shiftY, windowPx)
+    val refX = ArrayList<Float>(matches.size)
+    val refY = ArrayList<Float>(matches.size)
+    val curX = ArrayList<Float>(matches.size)
+    val curY = ArrayList<Float>(matches.size)
+    for (match in matches) {
+        refX += match.ref.x
+        refY += match.ref.y
+        curX += match.cur.x
+        curY += match.cur.y
     }
     if (refX.size < 3) return 0f
     var span = 0f

@@ -76,6 +76,25 @@ class FineTuneTest {
     }
 
     @Test
+    fun strongRgbKeepsAFaintSupportedStar() {
+        val width = 48
+        val height = 48
+        val pixels = IntArray(width * height) { rgb(36, 37, 41) }
+        val star = 20 * width + 20
+        pixels[star] = rgb(118, 122, 130)
+        pixels[star - 1] = rgb(78, 82, 88)
+        pixels[star + 1] = rgb(78, 82, 88)
+        val sky = luma(pixels[4 * width + 4])
+        val before = luma(pixels[star])
+        val dot = 34 * width + 34
+        pixels[dot] = rgb(78, 80, 86)
+        fineTuneRgb(pixels, width, height, FineTuneStrength.STRONG)
+        val after = luma(pixels[star])
+        assertTrue("faint star should stay, before=$before after=$after sky=$sky", after > sky + 40f)
+        assertTrue("isolated dot should fade, luma=${luma(pixels[dot])}", luma(pixels[dot]) < 55f)
+    }
+
+    @Test
     fun videoStrongLowersSkyNoiseAndKeepsAStar() {
         val width = 48
         val height = 48

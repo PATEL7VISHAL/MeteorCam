@@ -532,8 +532,9 @@ class StackMathTest {
         assertTrue(good.score >= 85)
         assertTrue(bad.score < 40)
         assertTrue(edge.score < good.score)
-        assertTrue(com.meteorcam.session.stack.darkLooksCovered(covered, 64f))
-        assertFalse(com.meteorcam.session.stack.darkLooksCovered(leaked, 64f))
+        assertTrue(com.meteorcam.session.stack.darkLooksCovered(covered, 64f, 64, 64))
+        assertFalse(com.meteorcam.session.stack.darkLooksCovered(leaked, 64f, 64, 64))
+        assertFalse(com.meteorcam.session.stack.darkLooksCovered(rim, 64f, 64, 64))
     }
 
     @Test
@@ -838,6 +839,9 @@ class StackMathTest {
         val leaked = FloatArray(64) { 120f }
         assertTrue(com.meteorcam.session.stack.darkLooksCovered(covered, 64f))
         assertFalse(com.meteorcam.session.stack.darkLooksCovered(leaked, 64f))
+        val partial = FloatArray(64 * 64) { 66f }
+        for (i in 0 until 700) partial[i] = 150f
+        assertFalse(com.meteorcam.session.stack.darkLooksCovered(partial, 64f, 64, 64))
     }
 
     @Test
@@ -915,9 +919,123 @@ class StackMathTest {
         return false
     }
 
+    @Test
+    fun anIsolatedHotPixelIsNotAStarAndAFaintStarIsKept() {
+        val width = 64
+        val height = 64
+        val samples = ShortArray(width * height) { 20 }
+        samples[12 * width + 12] = 4000
+        fun putStar(x: Int, y: Int, peak: Int, wing: Int) {
+            samples[y * width + x] = peak.toShort()
+            samples[y * width + x - 1] = wing.toShort()
+            samples[y * width + x + 1] = wing.toShort()
+            samples[(y - 1) * width + x] = wing.toShort()
+            samples[(y + 1) * width + x] = wing.toShort()
+        }
+        putStar(28, 20, 90, 48)
+        putStar(44, 24, 220, 90)
+        putStar(20, 44, 220, 90)
+        putStar(48, 46, 220, 90)
+        val found = detectStars(samples, width, height)
+        assertTrue(found.none { hypot((it.x - 12).toDouble(), (it.y - 12).toDouble()) < 3.0 })
+        assertTrue(found.any { hypot((it.x - 28).toDouble(), (it.y - 20).toDouble()) < 3.0 })
+        assertTrue("found ${found.size}", found.size >= 3)
+    }
+
+    @Test
+    fun aHotPixelOnTheDarkDoesNotEnterTheStarList() {
+        val width = 64
+        val height = 64
+        val samples = ShortArray(width * height) { 24 }
+        val dark = ShortArray(width * height) { 16 }
+        samples[16 * width + 16] = 5000
+        dark[16 * width + 16] = 400
+        fun putStar(x: Int, y: Int) {
+            samples[y * width + x] = 300
+            samples[y * width + x - 1] = 80
+            samples[y * width + x + 1] = 80
+            samples[(y - 1) * width + x] = 80
+            samples[(y + 1) * width + x] = 80
+        }
+        putStar(30, 18)
+        putStar(46, 22)
+        putStar(22, 42)
+        putStar(48, 44)
+        val hot = com.meteorcam.session.stack.HotMask(width * height)
+        hot.set(16 * width + 16)
+        val found = detectStars(samples, width, height, dark = dark, hot = hot)
+        assertTrue(found.none { hypot((it.x - 16).toDouble(), (it.y - 16).toDouble()) < 3.0 })
+        assertTrue("found ${found.size}", found.size >= 3)
+    }
+
+    @Test
+    fun framesBeforeTheFirstStarLockLeaveTheMean() {
+        val stack = RunningStack(64, 64)
+        val noise = ShortArray(64 * 64) { 18 }
+        assertTrue(stack.add(noise, dark = null, align = true).integrated)
+        assertTrue(stack.add(noise, dark = null, align = true).integrated)
+        assertEquals(2, stack.integrated)
+        val locked = stack.add(field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40)), null, true)
+        assertTrue(locked.integrated)
+        assertEquals(1, stack.integrated)
+        assertTrue(stack.mean[8 * 64 + 8] > 100f)
+        assertTrue(stack.mean[0] < 40f)
+        val next = stack.add(field(64, 64, listOf(10 to 8, 26 to 8, 10 to 24, 42 to 40)), null, true)
+        assertTrue(next.integrated)
+        assertEquals(2, next.shiftX)
+        assertEquals(2, stack.integrated)
+    }
+
+    @Test
+    fun oneReferenceStarCannotMatchTwoCurrentStars() {
+        val reference = listOf(
+            Star(10f, 10f, 1),
+            Star(30f, 10f, 1),
+            Star(10f, 30f, 1),
+            Star(40f, 40f, 1),
+        )
+        val current = listOf(
+            Star(18f, 10f, 1),
+            Star(19f, 11f, 1),
+            Star(38f, 10f, 1),
+            Star(18f, 30f, 1),
+            Star(48f, 40f, 1),
+        )
+        val shift = translation(reference, current, 600)
+        assertTrue(shift != null)
+        assertEquals(8f, shift!!.first, 0.6f)
+        assertEquals(0f, shift.second, 0.6f)
+    }
+
+    @Test
+    fun aMovingPointDoesNotReplaceTheStarShift() {
+        val reference = listOf(
+            Star(12f, 12f, 1),
+            Star(36f, 12f, 1),
+            Star(12f, 36f, 1),
+            Star(40f, 40f, 1),
+        )
+        val current = listOf(
+            Star(16f, 13f, 1),
+            Star(40f, 13f, 1),
+            Star(16f, 37f, 1),
+            Star(44f, 41f, 1),
+            Star(50f, 20f, 1),
+        )
+        val shift = translation(reference, current, 600)!!
+        assertEquals(4f, shift.first, 0.6f)
+        assertEquals(1f, shift.second, 0.6f)
+    }
+
     private fun field(width: Int, height: Int, stars: List<Pair<Int, Int>>): ShortArray {
         val samples = ShortArray(width * height)
-        for ((x, y) in stars) samples[y * width + x] = 4000
+        for ((x, y) in stars) {
+            samples[y * width + x] = 4000
+            if (x > 0) samples[y * width + x - 1] = 1400
+            if (x + 1 < width) samples[y * width + x + 1] = 1400
+            if (y > 0) samples[(y - 1) * width + x] = 1400
+            if (y + 1 < height) samples[(y + 1) * width + x] = 1400
+        }
         return samples
     }
 

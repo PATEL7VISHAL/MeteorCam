@@ -25,9 +25,6 @@ fun fineTuneRgb(pixels: IntArray, width: Int, height: Int, strength: FineTuneStr
     val originalLuma = lumaOf(original, size)
     val sky0 = sampledMedian(originalLuma, 5)
     val noise0 = sampledMad(originalLuma, sky0, 5).coerceAtLeast(0.6f)
-    if (params.rejectDots) {
-        rejectNoiseDots(pixels, originalLuma, width, height, sky0, noise0, params.dotSigma, params.dotSupport)
-    }
     val stars = markStarCores(
         original,
         originalLuma,
@@ -38,6 +35,9 @@ fun fineTuneRgb(pixels: IntArray, width: Int, height: Int, strength: FineTuneStr
         params.starContrast,
         params.starMinLuma,
     )
+    if (params.rejectDots) {
+        rejectNoiseDots(pixels, originalLuma, width, height, sky0, noise0, params.dotSigma, params.dotSupport, stars)
+    }
     for (pass in params.structure) {
         reduceStructure(pixels, width, height, pass.radius, pass.keep)
     }
@@ -366,6 +366,7 @@ private fun rejectNoiseDots(
     noise: Float,
     peakSigma: Float,
     supportMax: Int,
+    stars: BooleanArray,
 ) {
     val background = boxBlur(pixels, width, height, 3)
     val copy = pixels.copyOf()
@@ -376,6 +377,7 @@ private fun rejectNoiseDots(
             val row = y * width
             for (x in 0 until width) {
                 val i = row + x
+                if (stars[i]) continue
                 val value = luma[i]
                 if (value < floor || value >= 140f) continue
                 if (value - lumaOf(background[i]) < 7f) continue
