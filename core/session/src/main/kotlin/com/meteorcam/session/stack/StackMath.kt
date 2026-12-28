@@ -165,11 +165,18 @@ fun applyFieldRotation(exposureNs: Long? = null): Boolean {
     return true
 }
 
+/** A short shutter stacks hundreds of frames, so the nearest same-colour sample is enough and keeps up. */
+fun nearestSkyTurn(exposureNs: Long?): Boolean {
+    val seconds = (exposureNs ?: 0L) / 1_000_000_000.0
+    return seconds > 0.0 && seconds < 1.0
+}
+
 class RunningStack(
     val width: Int,
     val height: Int,
     private val maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     private val applyRotation: Boolean = true,
+    private val nearestTurn: Boolean = false,
 ) {
     var mean = FloatArray(width * height)
         private set
@@ -181,6 +188,8 @@ class RunningStack(
     var integrated: Int = 0
         private set
     private var referenceStars: List<Star>? = null
+    /** First solid lock. Later turns are measured against this field so a long run does not pile up small angle errors. */
+    private var anchorStars: List<Star>? = null
     private var lastShiftX = 0f
     private var lastShiftY = 0f
     private var lastStepX = 0f
@@ -204,6 +213,15 @@ class RunningStack(
         private set
     /** Frames kept or skipped after the star lock broke. */
     var heldFrames: Int = 0
+        private set
+    /** Sky turn applied to the stack, in radians. */
+    val skyTurnRadians: Float
+        get() = lastAngle
+    /** Frames placed with the full sky-turn resample, rather than the fast shift. */
+    var rotatedFrames: Int = 0
+        private set
+    /** Largest alignment shift or corner turn seen while stacking, in pixels. */
+    var maxAlignShiftPx: Float = 0f
         private set
     private var hotFor: ShortArray? = null
     private var hot: HotMask? = null
@@ -250,7 +268,7 @@ class RunningStack(
     }
 
     /** Own threads, so a long resample does not sit behind the timelapse on the common pool. */
-    private val rowPool = java.util.concurrent.Executors.newFixedThreadPool(4) { runnable ->
+    private val rowPool = java.util.concurrent.Executors.newFixedThreadPool(6) { runnable ->
         Thread(runnable, "meteorcam-rows").apply {
             isDaemon = true
             priority = Thread.MAX_PRIORITY
@@ -262,7 +280,7 @@ class RunningStack(
             body(0, rows)
             return
         }
-        val chunks = 4
+        val chunks = 6
         val per = (rows + chunks - 1) / chunks
         val tasks = ArrayList<java.util.concurrent.Future<*>>(chunks)
         for (chunk in 0 until chunks) {
@@ -330,6 +348,7 @@ class RunningStack(
                 return AddResult(true, 0, 0, null)
             }
             referenceStars = stars
+            anchorStars = stars
             anchored = true
             keptUnaligned = 0
             referenceShiftX = 0f
@@ -370,6 +389,11 @@ class RunningStack(
         // Keep the total in pixels. Rounding each small step would drop a drift under half a pixel.
         var matched = step
         var stepAngle = if (applyRotation) rotationStep(reference, stars, matched.first, matched.second) else 0f
+        // A faint frame can lock translation and still miss the turn. Keep the last measured rate
+        // so a long alt-az run does not freeze the angle and trail the edge stars.
+        if (applyRotation && stepAngle == 0f && haveStep) {
+            stepAngle = lastStepAngle * (framesOnReference + 1)
+        }
         val radius = hypot(width / 2f, height / 2f)
         // A long run turns the field. Rematch after that turn is removed so edge stars stay locked.
         if (applyRotation && abs(stepAngle) * radius >= 0.35f) {
@@ -387,9 +411,20 @@ class RunningStack(
                 stepAngle = rotationStep(reference, stars, matched.first, matched.second)
             }
         }
-        val totalX = referenceShiftX + matched.first
-        val totalY = referenceShiftY + matched.second
-        val totalAngle = if (applyRotation) referenceAngle + stepAngle else 0f
+        var totalX = referenceShiftX + matched.first
+        var totalY = referenceShiftY + matched.second
+        var totalAngle = if (applyRotation) referenceAngle + stepAngle else 0f
+        // The first lock stays the angle reference. A 0.5 s step is a tiny turn, and adding those
+        // noisy steps for hundreds of frames leaves a short trail on the edge stars.
+        if (applyRotation) {
+            val anchoredLock = lockToAnchor(stars, totalX, totalY, totalAngle)
+            if (anchoredLock != null) {
+                totalX = anchoredLock.first
+                totalY = anchoredLock.second
+                totalAngle = anchoredLock.third
+                stepAngle = totalAngle - referenceAngle
+            }
+        }
         val appliedX = kotlin.math.round(totalX).toInt()
         val appliedY = kotlin.math.round(totalY).toInt()
         accumulateAligned(samples, dark, totalX, totalY, totalAngle)
@@ -419,18 +454,65 @@ class RunningStack(
     }
 
     /**
-     * Translation stays the fast path while the sky has turned too little, since the last resample,
-     * to move a corner star by about a pixel. A full-size resample on every later frame cannot keep
-     * up with a 0.5 s shutter, and the dropped frames smear the stack more than that small turn.
+     * Shift and turn of [stars] against the first lock. Returns null when that lock cannot be matched,
+     * and the caller then keeps the step measured from the latest reference.
+     */
+    private fun lockToAnchor(
+        stars: List<Star>,
+        guessX: Float,
+        guessY: Float,
+        guessAngle: Float,
+    ): Triple<Float, Float, Float>? {
+        val anchor = anchorStars ?: return null
+        if (anchor.size < 3 || stars.size < 3) return null
+        val cx = (width - 1) * 0.5f
+        val cy = (height - 1) * 0.5f
+        var angle = guessAngle
+        var shiftX = guessX
+        var shiftY = guessY
+        var locked = false
+        repeat(3) {
+            val derotated = derotateStars(stars, angle, cx, cy)
+            val cosA = cos(-angle)
+            val sinA = sin(-angle)
+            val hintX = cosA * shiftX - sinA * shiftY
+            val hintY = sinA * shiftX + cosA * shiftY
+            val shift = translation(
+                anchor,
+                derotated,
+                MAX_ALIGNMENT_SHIFT_PX,
+                kotlin.math.round(hintX).toInt(),
+                kotlin.math.round(hintY).toInt(),
+                160,
+            ) ?: translation(anchor, derotated, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 400) ?: return@repeat
+            val residual = rotationStep(anchor, derotated, shift.first, shift.second, windowPx = 6f)
+            angle += residual
+            val backCos = cos(angle)
+            val backSin = sin(angle)
+            shiftX = backCos * shift.first - backSin * shift.second
+            shiftY = backSin * shift.first + backCos * shift.second
+            locked = true
+        }
+        return if (locked) Triple(shiftX, shiftY, angle) else null
+    }
+
+    /**
+     * The mean stays in the first frame's orientation. A whole-pixel shift is enough only while
+     * the total turn would move a corner star by less than about a pixel. After that, every later
+     * frame is resampled with the current turn. Shifting those frames without the turn stacks the
+     * sky at the new angle and draws a trail, even if an occasional resample is mixed in.
      */
     private fun accumulateAligned(samples: ShortArray, dark: ShortArray?, shiftX: Float, shiftY: Float, angle: Float) {
         val radius = hypot(width / 2f, height / 2f)
-        if (abs(angle - bakedAngle) * radius < 1.0f) {
+        val moved = max(hypot(shiftX, shiftY), abs(angle) * radius)
+        if (moved > maxAlignShiftPx) maxAlignShiftPx = moved
+        if (abs(angle) * radius < 1.0f) {
             accumulate(samples, dark, kotlin.math.round(shiftX).toInt(), kotlin.math.round(shiftY).toInt())
             return
         }
         accumulateRotated(samples, dark, shiftX, shiftY, angle)
         bakedAngle = angle
+        rotatedFrames += 1
     }
 
     /** Rows are independent, so they are split across threads. Each pixel is written by exactly one row. */
@@ -488,7 +570,7 @@ class RunningStack(
         mean[destination] = mean[destination] + delta / next.toFloat()
     }
 
-    /** Bilinear sample of the current frame, mapped back by the accumulated sky rotation and shift. */
+    /** Sample of the current frame, mapped back by the accumulated sky rotation and shift. */
     private fun accumulateRotated(
         samples: ShortArray,
         dark: ShortArray?,
@@ -496,6 +578,74 @@ class RunningStack(
         shiftY: Float,
         angle: Float,
         rowCount: Int = height,
+    ) {
+        if (nearestTurn) {
+            accumulateNearest(samples, dark, shiftX, shiftY, angle, rowCount)
+        } else {
+            accumulateBilinear(samples, dark, shiftX, shiftY, angle, rowCount)
+        }
+    }
+
+    /**
+     * Nearest same-colour sample. One load per pixel keeps a 0.5 s run inside the frame interval.
+     * Averaging hundreds of frames absorbs the half-pixel jump.
+     */
+    private fun accumulateNearest(
+        samples: ShortArray,
+        dark: ShortArray?,
+        shiftX: Float,
+        shiftY: Float,
+        angle: Float,
+        rowCount: Int,
+    ) {
+        val skip = if (dark != null) hotPixels(dark) else null
+        val cx = (width - 1) * 0.5f
+        val cy = (height - 1) * 0.5f
+        val cosA = cos(angle)
+        val sinA = sin(angle)
+        val maxX = width - 1
+        val maxY = height - 1
+        parallelStackRows(rowCount) { from, to ->
+            for (y in from until to) {
+                val dy = y - cy
+                val destinationRow = y * width
+                val yParity = y and 1
+                var sourceX = cosA * (0f - cx) - sinA * dy + cx + shiftX
+                var sourceY = sinA * (0f - cx) + cosA * dy + cy + shiftY
+                for (x in 0 until width) {
+                    val sampleX = sourceX
+                    val sampleY = sourceY
+                    sourceX += cosA
+                    sourceY += sinA
+                    var nearestX = kotlin.math.round(sampleX).toInt()
+                    var nearestY = kotlin.math.round(sampleY).toInt()
+                    if ((nearestX and 1) != (x and 1)) nearestX += if (sampleX >= nearestX) 1 else -1
+                    if ((nearestY and 1) != yParity) nearestY += if (sampleY >= nearestY) 1 else -1
+                    if (nearestX < 0 || nearestY < 0 || nearestX > maxX || nearestY > maxY) continue
+                    val source = nearestY * width + nearestX
+                    if (skip != null && skip[source]) continue
+                    val destination = destinationRow + x
+                    val value = if (dark == null) {
+                        (samples[source].toInt() and 0xFFFF).toFloat()
+                    } else {
+                        (samples[source].toInt() and 0xFFFF) - (dark[source].toInt() and 0xFFFF) * 0.0625f
+                    }
+                    val next = bump(destination)
+                    val previous = mean[destination]
+                    mean[destination] = previous + (value - previous) / next.toFloat()
+                }
+            }
+        }
+    }
+
+    /** Bilinear sample of the same Bayer colour, two pixels apart. A short stack cannot average a nearest jump. */
+    private fun accumulateBilinear(
+        samples: ShortArray,
+        dark: ShortArray?,
+        shiftX: Float,
+        shiftY: Float,
+        angle: Float,
+        rowCount: Int,
     ) {
         val skip = if (dark != null) hotPixels(dark) else null
         val cx = (width - 1) * 0.5f
@@ -681,7 +831,29 @@ fun detectStars(
             }
         }
     }
-    return peaks.sortedByDescending { it.score }.take(30)
+    return keepSpreadStars(peaks, width, height)
+}
+
+/**
+ * Keeps a spread of peaks, not only the brightest. Edge stars are fainter, and a lock
+ * taken only near the centre cannot measure the sky turn.
+ */
+internal fun keepSpreadStars(peaks: List<Star>, width: Int, height: Int, limit: Int = 48): List<Star> {
+    if (peaks.size <= limit) return peaks.sortedByDescending { it.score }
+    val columns = 6
+    val rows = 4
+    val best = arrayOfNulls<Star>(columns * rows)
+    for (star in peaks) {
+        val column = ((star.x / width) * columns).toInt().coerceIn(0, columns - 1)
+        val row = ((star.y / height) * rows).toInt().coerceIn(0, rows - 1)
+        val index = row * columns + column
+        val previous = best[index]
+        if (previous == null || star.score > previous.score) best[index] = star
+    }
+    val spread = best.filterNotNull()
+    val extra = peaks.filter { star -> spread.none { it.x == star.x && it.y == star.y } }
+        .sortedByDescending { it.score }
+    return (spread + extra).take(limit)
 }
 
 /**
@@ -728,8 +900,9 @@ private fun refineStar(
         }
     }
     if (peak <= 0f || borderCount == 0) return null
-    // A flat core wider than a star is a disk, a lamp, or a saturated patch, not a lock point.
-    if (peakCount > 9) return null
+    // A very wide flat core is a disk or a lamp. A saturated star on this sensor can cover
+    // more than a few pixels, and dropping those peaks leaves too few stars to measure the sky turn.
+    if (peakCount > 16) return null
     val background = border / borderCount
     // A flat bright disk, or a bin inside one, has no compact peak to lock onto.
     if (peak <= background + 1f) return null
@@ -770,7 +943,7 @@ private fun refineStar(
         }
     }
     val radiusPx = kotlin.math.sqrt(sumR2 / weight)
-    if (radiusPx > 5.5) return null
+    if (radiusPx > 7.0) return null
     return Star(cx, cy, score)
 }
 
@@ -916,7 +1089,13 @@ fun derotateStars(stars: List<Star>, angle: Float, cx: Float, cy: Float): List<S
  * Rotation of [current] relative to [reference], in radians, after the matched translation is removed.
  * A narrow clump of stars cannot fix an angle, so that case returns 0 and the stack stays on translation.
  */
-fun rotationStep(reference: List<Star>, current: List<Star>, shiftX: Float, shiftY: Float): Float {
+fun rotationStep(
+    reference: List<Star>,
+    current: List<Star>,
+    shiftX: Float,
+    shiftY: Float,
+    windowPx: Float = 4f,
+): Float {
     val refX = ArrayList<Float>()
     val refY = ArrayList<Float>()
     val curX = ArrayList<Float>()
@@ -927,7 +1106,7 @@ fun rotationStep(reference: List<Star>, current: List<Star>, shiftX: Float, shif
         for (candidate in reference) {
             val dx = star.x - candidate.x
             val dy = star.y - candidate.y
-            if (abs(dx - shiftX) > 2.5f || abs(dy - shiftY) > 2.5f) continue
+            if (abs(dx - shiftX) > windowPx || abs(dy - shiftY) > windowPx) continue
             val distance = dx * dx + dy * dy
             if (distance < best) {
                 best = distance
@@ -940,14 +1119,16 @@ fun rotationStep(reference: List<Star>, current: List<Star>, shiftX: Float, shif
         curX += star.x
         curY += star.y
     }
-    if (refX.size < 4) return 0f
+    if (refX.size < 3) return 0f
     var span = 0f
     for (i in refX.indices) {
         for (j in i + 1 until refX.size) {
             span = max(span, hypot(refX[i] - refX[j], refY[i] - refY[j]))
         }
     }
+    // Three stars can fix a turn when they are spread out. A tight clump cannot.
     if (span < 24f) return 0f
+    if (refX.size < 4 && span < 48f) return 0f
     val refCx = refX.average().toFloat()
     val refCy = refY.average().toFloat()
     val curCx = curX.average().toFloat()
@@ -1005,6 +1186,12 @@ fun cropRectFor(width: Int, height: Int, factor: Int): CropRect? {
     val ch = (height / factor) and 1.inv()
     if (cw < 2 || ch < 2) return null
     return CropRect(((width - cw) / 2) and 1.inv(), ((height - ch) / 2) and 1.inv(), cw, ch)
+}
+
+/** Even crop that removes the unread rim after alignment, plus the pink sensor edge. */
+fun stillEdgeCropPx(maxAlignShiftPx: Float): Int {
+    val inset = kotlin.math.ceil(maxAlignShiftPx + 8f).toInt().coerceAtLeast(8)
+    return inset + inset % 2
 }
 
 fun cropFloats(source: FloatArray, width: Int, rect: CropRect): FloatArray {

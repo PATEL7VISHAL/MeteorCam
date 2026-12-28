@@ -65,6 +65,7 @@ import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.darkLooksCovered
 import com.meteorcam.session.stack.packDark
 import com.meteorcam.session.stack.measureDarkQuality
+import com.meteorcam.session.stack.nearestSkyTurn
 import com.meteorcam.session.stack.unalignedKeepFrames
 import com.meteorcam.session.stack.cropFloats
 import com.meteorcam.session.stack.cropRectFor
@@ -370,7 +371,10 @@ class CameraEngine(
             encoder = if (plan.timelapseEnabled) {
                 TimelapseEncoder(
                     dir.resolve("timelapse.mp4").toFile(),
-                    plan.timelapsePlaybackFps,
+                    com.meteorcam.session.analysis.timelapsePlaybackFpsFor(
+                        plan.timelapsePlaybackFps,
+                        plan.frameCount,
+                    ),
                 )
             } else {
                 null
@@ -468,6 +472,7 @@ class CameraEngine(
                     align = plan.stackingEnabled && !plan.integrateAsDark,
                     maxUnalignedFrames = unalignedKeepFrames(plan.exposureTimeNs),
                     applyRotation = true,
+                    nearestTurn = nearestSkyTurn(plan.exposureTimeNs),
                     integrating = useStack,
                     makeFrame = makeTimelapseFrame,
                     encodeFrame = encodeTimelapseFrame,
@@ -997,6 +1002,9 @@ class CameraEngine(
                     heldFrames = stack.heldFrames,
                 )
                 store.writeStackRecord(dir, record)
+                val turnDeg = stack.skyTurnRadians * 180f / Math.PI.toFloat()
+                notes += "Sky turn stacked back by ${"%.2f".format(java.util.Locale.US, turnDeg)} deg."
+                notes += "Sky turn resampled ${stack.rotatedFrames} frames."
                 store.writeFloatFile(dir.resolve(SessionLayout.MASTER_DIR).resolve("stack.f32"), stack.mean)
                 val preview = dir.resolve(SessionLayout.MASTER_DIR).resolve("preview.jpg")
                 val previewStarted = System.nanoTime()
@@ -1018,6 +1026,7 @@ class CameraEngine(
                         blackLevel = blackLevelOf(camera.blackLevelPattern),
                         darkSubtracted = darkSubtracted,
                         releaseMean = { stack.releaseMean() },
+                        edgeCropPx = com.meteorcam.session.stack.stillEdgeCropPx(stack.maxAlignShiftPx),
                     )
                 } catch (error: OutOfMemoryError) {
                     System.gc()
@@ -1039,6 +1048,7 @@ class CameraEngine(
                             darkSubtracted = darkSubtracted,
                             fullResolution = false,
                             releaseMean = { stack.releaseMean() },
+                            edgeCropPx = com.meteorcam.session.stack.stillEdgeCropPx(stack.maxAlignShiftPx),
                         )
                     } catch (retry: Throwable) {
                         notes += "Stack preview was not written: ${retry.message}"
@@ -2091,6 +2101,7 @@ class CameraEngine(
         val af = afModeFor(camera, focusAuto)
         builder.set(CaptureRequest.CONTROL_AF_MODE, af)
         builder.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+        disableStabilization(builder)
         if (af == CameraMetadata.CONTROL_AF_MODE_OFF && camera.focusRequestKeyPresent) {
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus)
         }
@@ -2176,6 +2187,28 @@ class CameraEngine(
         )
         if (chars.availableCaptureRequestKeys.any { it.name.contains("blackLevel.lock") || it.name.endsWith("BLACK_LEVEL_LOCK") }) {
             builder.set(CaptureRequest.BLACK_LEVEL_LOCK, true)
+        }
+    }
+
+    /** Star frames stay still only when the lens and the video path are not shifting the image. */
+    private fun disableStabilization(builder: CaptureRequest.Builder) {
+        val chars = characteristics ?: return
+        val keys = chars.availableCaptureRequestKeys ?: return
+        if (keys.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) {
+            setModeIfListed(
+                builder,
+                chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION),
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+            )
+        }
+        if (keys.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)) {
+            setModeIfListed(
+                builder,
+                chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+            )
         }
     }
 

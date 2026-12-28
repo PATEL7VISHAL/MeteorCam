@@ -169,9 +169,32 @@ class StackMathTest {
     }
 
     @Test
+    fun threeSpreadStarsCanMeasureASkyTurn() {
+        val reference = listOf(
+            Star(16f, 16f, 1),
+            Star(110f, 20f, 1),
+            Star(24f, 108f, 1),
+        )
+        val angle = Math.toRadians(1.2).toFloat()
+        val current = reference.map { star ->
+            val dx = star.x - 64f
+            val dy = star.y - 64f
+            Star(
+                kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 64f,
+                kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 64f,
+                1,
+            )
+        }
+        val measured = rotationStep(reference, current, 0f, 0f)
+        assertEquals(angle, measured, 0.02f)
+    }
+
+    @Test
     fun aShortShutterStacksWithTranslationOnly() {
         assertTrue(applyFieldRotation(500_000_000L))
         assertTrue(applyFieldRotation(2_000_000_000L))
+        assertTrue(com.meteorcam.session.stack.nearestSkyTurn(500_000_000L))
+        assertTrue(!com.meteorcam.session.stack.nearestSkyTurn(4_000_000_000L))
         val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40, 48 to 16))
         val second = field(64, 64, listOf(10 to 9, 26 to 9, 10 to 25, 42 to 41, 50 to 17))
         val stack = RunningStack(64, 64, applyRotation = false)
@@ -203,6 +226,172 @@ class StackMathTest {
         val trailed = 22 * 64 + 22
         assertTrue("star ${stack.mean[star]}", stack.mean[star] > 700f)
         assertTrue("trail ${stack.mean[trailed]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trailed] + 300f)
+    }
+
+    @Test
+    fun spreadStarLockKeepsAnEdgePeak() {
+        val peaks = (0 until 40).map { index ->
+            Star(40f + index, 40f, 100 - index)
+        } + Star(1200f, 900f, 20)
+        val kept = com.meteorcam.session.stack.keepSpreadStars(peaks, 1280, 960, 24)
+        assertTrue(kept.any { it.x == 1200f && it.y == 900f })
+        assertTrue(kept.size <= 24)
+    }
+
+    @Test
+    fun aBayerSkyTurnStaysAPointOnTheEdge() {
+        val width = 1280
+        val height = 960
+        val origin = listOf(
+            80 to 72, 1180 to 88, 88 to 880, 1172 to 860,
+            640 to 480, 300 to 240, 980 to 700, 200 to 500, 1000 to 300,
+        )
+        val stack = RunningStack(width, height, applyRotation = true)
+        fun frame(angle: Float, shiftX: Float, shiftY: Float): ShortArray {
+            val samples = ShortArray(width * height) { 64 }
+            for ((x, y) in origin) {
+                val dx = x - 640f
+                val dy = y - 480f
+                val cx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 640f + shiftX
+                val cy = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 480f + shiftY
+                val x0 = cx.toInt() and 1.inv()
+                val y0 = cy.toInt() and 1.inv()
+                for (yy in (y0 - 2)..(y0 + 3)) {
+                    for (xx in (x0 - 2)..(x0 + 3)) {
+                        if (xx !in 0 until width || yy !in 0 until height) continue
+                        val ddx = xx - cx
+                        val ddy = yy - cy
+                        val value = (64 + 180 * kotlin.math.exp((-0.35f * (ddx * ddx + ddy * ddy)).toDouble())).toInt()
+                        val index = yy * width + xx
+                        if (value > (samples[index].toInt() and 0xFFFF)) samples[index] = value.toShort()
+                    }
+                }
+            }
+            return samples
+        }
+        assertTrue(stack.add(frame(0f, 0f, 0f), dark = null, align = true).integrated)
+        for (step in 1..160) {
+            val angle = Math.toRadians(step * 0.28 / 160.0).toFloat()
+            assertTrue(stack.add(frame(angle, step * 0.04f, step * 0.025f), dark = null, align = true).integrated)
+        }
+        val star = 72 * width + 80
+        val trail = 80 * width + 90
+        assertTrue("integrated ${stack.integrated}", stack.integrated >= 150)
+        assertTrue("edge star ${stack.mean[star]}", stack.mean[star] > 90f)
+        assertTrue("trail ${stack.mean[trail]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trail] + 20f)
+        assertEquals(Math.toRadians(0.28).toFloat(), stack.skyTurnRadians, Math.toRadians(0.08).toFloat())
+    }
+
+    @Test
+    fun aPhoneSizedSkyTurnStaysAPointOnTheEdge() {
+        val width = 1280
+        val height = 960
+        val origin = listOf(
+            80f to 70f, 1180f to 90f, 90f to 880f, 1170f to 860f,
+            640f to 480f, 300f to 240f, 980f to 700f, 200f to 500f, 1000f to 300f,
+        )
+        val stack = RunningStack(width, height, applyRotation = true)
+        fun frame(angle: Float, shiftX: Float, shiftY: Float): ShortArray {
+            val samples = ShortArray(width * height) { 18 }
+            for ((x, y) in origin) {
+                val dx = x - 640f
+                val dy = y - 480f
+                val cx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 640f + shiftX
+                val cy = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 480f + shiftY
+                val x0 = cx.toInt()
+                val y0 = cy.toInt()
+                for (yy in (y0 - 2)..(y0 + 2)) {
+                    for (xx in (x0 - 2)..(x0 + 2)) {
+                        if (xx !in 0 until width || yy !in 0 until height) continue
+                        val ddx = xx - cx
+                        val ddy = yy - cy
+                        val value = (18 + 140 * kotlin.math.exp((-0.5f * (ddx * ddx + ddy * ddy)).toDouble())).toInt()
+                        val index = yy * width + xx
+                        if (value > samples[index]) samples[index] = value.toShort()
+                    }
+                }
+            }
+            return samples
+        }
+        assertTrue(stack.add(frame(0f, 0f, 0f), dark = null, align = true).integrated)
+        for (step in 1..160) {
+            val angle = Math.toRadians(step * 0.28 / 160.0).toFloat()
+            assertTrue(stack.add(frame(angle, step * 0.04f, step * 0.025f), dark = null, align = true).integrated)
+        }
+        val star = 70 * width + 80
+        val trail = 78 * width + 90
+        assertTrue("integrated ${stack.integrated}", stack.integrated >= 150)
+        assertTrue("edge star ${stack.mean[star]}", stack.mean[star] > 50f)
+        assertTrue("trail ${stack.mean[trail]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trail] + 20f)
+        assertTrue("resampled ${stack.rotatedFrames} of ${stack.integrated}", stack.rotatedFrames > stack.integrated / 2)
+        assertEquals(Math.toRadians(0.28).toFloat(), stack.skyTurnRadians, Math.toRadians(0.08).toFloat())
+    }
+
+    @Test
+    fun aFaintLongSkyTurnStaysAPointOnTheEdge() {
+        val width = 320
+        val height = 240
+        val origin = listOf(28f to 26f, 290f to 30f, 34f to 210f, 286f to 206f, 160f to 118f, 80f to 70f, 230f to 170f)
+        val stack = RunningStack(width, height, applyRotation = true)
+        fun frame(angle: Float, shiftX: Float, shiftY: Float): ShortArray {
+            val samples = ShortArray(width * height) { 18 }
+            val moved = origin.map { (x, y) ->
+                val dx = x - 160f
+                val dy = y - 120f
+                val rx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 160f + shiftX
+                val ry = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 120f + shiftY
+                rx to ry
+            }
+            for ((cx, cy) in moved) {
+                val x0 = cx.toInt()
+                val y0 = cy.toInt()
+                for (y in (y0 - 2)..(y0 + 2)) {
+                    for (x in (x0 - 2)..(x0 + 2)) {
+                        if (x !in 0 until width || y !in 0 until height) continue
+                        val dx = x - cx
+                        val dy = y - cy
+                        val value = (18 + 90 * kotlin.math.exp((-0.5f * (dx * dx + dy * dy)).toDouble())).toInt()
+                        val index = y * width + x
+                        if (value > samples[index]) samples[index] = value.toShort()
+                    }
+                }
+            }
+            return samples
+        }
+        assertTrue(stack.add(frame(0f, 0f, 0f), dark = null, align = true).integrated)
+        for (step in 1..180) {
+            val angle = Math.toRadians(step * 0.28 / 180.0).toFloat()
+            assertTrue(stack.add(frame(angle, step * 0.03f, step * 0.02f), dark = null, align = true).integrated)
+        }
+        val star = 26 * width + 28
+        val trail = 32 * width + 34
+        assertTrue("integrated ${stack.integrated}", stack.integrated >= 170)
+        assertTrue("edge star ${stack.mean[star]}", stack.mean[star] > 40f)
+        assertTrue("trail ${stack.mean[trail]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trail] + 12f)
+        assertTrue("sky turn ${stack.skyTurnRadians}", kotlin.math.abs(stack.skyTurnRadians) > Math.toRadians(0.15).toFloat())
+    }
+
+    @Test
+    fun aSlowSkyTurnStaysAPointAcrossManyShortFrames() {
+        val origin = listOf(18f to 18f, 140f to 22f, 24f to 138f, 136f to 142f, 80f to 78f)
+        val stack = RunningStack(160, 160, applyRotation = true)
+        assertTrue(stack.add(blobField(160, 160, origin), dark = null, align = true).integrated)
+        for (frame in 1..120) {
+            val angle = Math.toRadians(frame * 0.012).toFloat()
+            val moved = origin.map { (x, y) ->
+                val dx = x - 80f
+                val dy = y - 80f
+                val rx = kotlin.math.cos(angle) * dx - kotlin.math.sin(angle) * dy + 80f + frame * 0.01f
+                val ry = kotlin.math.sin(angle) * dx + kotlin.math.cos(angle) * dy + 80f + frame * 0.008f
+                rx to ry
+            }
+            assertTrue(stack.add(blobField(160, 160, moved), dark = null, align = true).integrated)
+        }
+        val star = 18 * 160 + 18
+        val trailed = 24 * 160 + 24
+        assertTrue("star ${stack.mean[star]}", stack.mean[star] > 700f)
+        assertTrue("trail ${stack.mean[trailed]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trailed] + 300f)
+        assertTrue("sky turn ${stack.skyTurnRadians}", kotlin.math.abs(stack.skyTurnRadians) > Math.toRadians(1.0).toFloat())
     }
 
     @Test
@@ -355,6 +544,43 @@ class StackMathTest {
     }
 
     @Test
+    fun starWingsArePulledBackAndTheCoreStaysBright() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 10f }
+        val green = FloatArray(width * height) { 12f }
+        val blue = FloatArray(width * height) { 9f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 70f)
+        put(cx - 1, cy, 68f)
+        put(cx, cy + 1, 66f)
+        put(cx, cy - 1, 64f)
+        put(cx + 2, cy, 42f)
+        put(cx + 3, cy, 28f)
+        put(cx + 6, cy, 36f)
+        val skyBefore = red[8 * width + 8]
+        com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
+        val core = green[cy * width + cx]
+        val wing = green[cy * width + cx + 3]
+        val near = green[cy * width + cx + 1]
+        val neighbour = green[cy * width + cx + 6]
+        assertTrue("core $core", core > 200f)
+        assertTrue("near wing $near", near in 16f..40f)
+        assertTrue("far wing $wing", wing < 18f)
+        assertTrue("neighbour star $neighbour", neighbour > 30f)
+        assertTrue("core stayed a peak $core vs $near", core > near + 80f)
+        assertEquals(skyBefore, red[8 * width + 8], 0.01f)
+    }
+
+    @Test
     fun astroGradeFlattensVignettingLiftsTheSkyAndKeepsAStarBright() {
         val width = 192
         val height = 144
@@ -491,6 +717,42 @@ class StackMathTest {
         val odd = com.meteorcam.session.stack.cropRectFor(101, 75, 2)!!
         assertTrue(odd.x % 2 == 0 && odd.y % 2 == 0 && odd.width % 2 == 0 && odd.height % 2 == 0)
         assertNull(com.meteorcam.session.stack.cropRectFor(100, 100, 1))
+        assertEquals(8, com.meteorcam.session.stack.stillEdgeCropPx(0f))
+        assertEquals(12, com.meteorcam.session.stack.stillEdgeCropPx(3.2f))
+    }
+
+    @Test
+    fun starSharpenKeepsTheSkyAndLiftsAStarCore() {
+        val width = 32
+        val height = 24
+        val pixels = IntArray(width * height) { 0xFF141820.toInt() }
+        val cx = 16
+        val cy = 12
+        pixels[cy * width + cx] = 0xFFE8EEF8.toInt()
+        pixels[cy * width + cx + 1] = 0xFF6A7384.toInt()
+        val skyBefore = pixels[4 * width + 4]
+        com.meteorcam.session.stack.sharpenStarPixels(pixels, width, height)
+        val core = pixels[cy * width + cx] and 0xFF
+        assertEquals(skyBefore, pixels[4 * width + 4])
+        assertTrue("core $core", core >= 0xE8)
+    }
+
+    @Test
+    fun skyLockHoldsLaterFramesOnTheFirstSky() {
+        val first = IntArray(64) { 0xFF2A3038.toInt() }
+        val later = IntArray(64) { 0xFF343A44.toInt() }
+        val target = com.meteorcam.session.stack.lockSkyLevel(first, -1f)
+        com.meteorcam.session.stack.lockSkyLevel(later, target)
+        fun luma(pixel: Int): Float {
+            val r = pixel shr 16 and 0xFF
+            val g = pixel shr 8 and 0xFF
+            val b = pixel and 0xFF
+            return 0.2126f * r + 0.7152f * g + 0.0722f * b
+        }
+        val locked = luma(later[0])
+        val firstSky = luma(first[0])
+        assertTrue("locked $locked vs first $firstSky", kotlin.math.abs(locked - firstSky) < 8f)
+        assertTrue(com.meteorcam.session.stack.skyBlurFactor(4f) > com.meteorcam.session.stack.skyBlurFactor(1f))
     }
 
     @Test

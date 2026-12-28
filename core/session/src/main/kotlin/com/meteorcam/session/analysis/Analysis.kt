@@ -512,6 +512,14 @@ fun buildPlan(settings: UserSettings, camera: CameraCapability?): PlanBuild {
  * Milliseconds to wait after a frame so the timelapse hits [fps] frames each second.
  * The shutter already occupies part of that second. 0 fps means no extra wait.
  */
+/** Short clips play at 10 frames a second so a handful of exposures is still watchable. */
+fun timelapsePlaybackFpsFor(requested: Int, frameCount: Int?): Int {
+    val fps = requested.coerceIn(1, 60)
+    val frames = frameCount ?: return fps
+    if (frames <= 0) return fps
+    return if (frames.toFloat() / fps < 2f) minOf(fps, 10) else fps
+}
+
 fun timelapseGapMs(fps: Int, exposureNs: Long?): Long {
     if (fps <= 0) return 0L
     val periodMs = 1_000L / fps.coerceAtLeast(1)

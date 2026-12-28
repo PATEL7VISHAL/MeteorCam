@@ -210,6 +210,9 @@ class CameraScaleTest {
         assertEquals(10, video.timelapsePlaybackFps)
         assertEquals(0L, com.meteorcam.session.analysis.timelapseGapMs(1, 1_000_000_000L))
         assertEquals(900L, com.meteorcam.session.analysis.timelapseGapMs(1, 100_000_000L))
+        assertEquals(10, com.meteorcam.session.analysis.timelapsePlaybackFpsFor(24, 11))
+        assertEquals(24, com.meteorcam.session.analysis.timelapsePlaybackFpsFor(24, 120))
+        assertEquals(10, com.meteorcam.session.analysis.timelapsePlaybackFpsFor(10, 11))
         assertTrue(video.timelapseEnabled)
     }
 

@@ -137,10 +137,10 @@ internal class TimelapseEncoder(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
             )
-            format.setInteger(MediaFormat.KEY_BIT_RATE, width * height * 8)
+            format.setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 2).coerceAtLeast(2_000_000))
             format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_NTSC)
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             val encoder = MediaCodec.createEncoderByType(MIME)
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -281,7 +281,7 @@ internal class TimelapseEncoder(
                     val b = pixel and 0xFF
                     val yIndex = yRow + x * yPlane.pixelStride
                     if (yIndex in yBytes.indices) {
-                        yBytes[yIndex] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
+                        yBytes[yIndex] = (((47 * r + 157 * g + 16 * b + 128) shr 8) + 16).toByte()
                     }
                     if (y % 2 == 0 && x % 2 == 0) {
                         val p01 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y, width, height)
@@ -329,9 +329,9 @@ internal class TimelapseEncoder(
         return chromaV(r, g, b)
     }
 
-    private fun chromaU(r: Int, g: Int, b: Int): Int = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+    private fun chromaU(r: Int, g: Int, b: Int): Int = ((-26 * r - 86 * g + 112 * b + 128) shr 8) + 128
 
-    private fun chromaV(r: Int, g: Int, b: Int): Int = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+    private fun chromaV(r: Int, g: Int, b: Int): Int = ((112 * r - 102 * g - 10 * b + 128) shr 8) + 128
 
     private fun sampleUpright(
         src: IntArray,

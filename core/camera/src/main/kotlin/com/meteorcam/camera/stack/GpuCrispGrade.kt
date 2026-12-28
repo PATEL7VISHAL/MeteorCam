@@ -7,6 +7,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES31
 import com.meteorcam.session.stack.AstroSmoothing
+import com.meteorcam.session.stack.compressStarWings
 import com.meteorcam.session.stack.CRISP_SATURATION
 import com.meteorcam.session.stack.CRISP_SKY_EDGE
 import com.meteorcam.session.stack.CRISP_SKY_TINT_B
@@ -57,6 +58,7 @@ internal class GpuCrispGrade(
         if (failed || width < 2 || height < 2 || pixels.size < size) return null
         return try {
             if (!ensure()) return null
+            compressStarWings(red, green, blue, width, height)
             val grid = measureGradeGrid(red, green, blue, width, height)
             val wbR = (grid.median[1] / max(grid.median[0], 1f)).coerceIn(0.55f, 2.2f)
             val wbB = (grid.median[1] / max(grid.median[2], 1f)).coerceIn(0.55f, 2.2f)

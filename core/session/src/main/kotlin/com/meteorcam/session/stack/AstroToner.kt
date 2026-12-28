@@ -85,7 +85,7 @@ private val WIDE_FACTOR = 4
 private val CHROMA_FACTOR = 2
 private val CHROMA_PASSES = 4
 private val SKY_CHROMA_KEEP = 0.12f
-private val SKY_EDGE = 3.5f
+private val SKY_EDGE = 3.2f
 private const val STAR_SUPPORT = 2.4f
 private const val STRONG_STAR = 10f
 private const val WHITE_SIGMAS = 60f
@@ -96,9 +96,9 @@ private val TONE_POSITIVE = FloatArray((WHITE_SIGMAS * TONE_STEPS).toInt() + 1) 
     PEDESTAL + (1f - PEDESTAL) * asinh(index / TONE_STEPS * CURVE) / asinh(WHITE_SIGMAS * CURVE)
 }
 private val TONE_NEGATIVE = FloatArray(16 * TONE_STEPS.toInt()) { index -> PEDESTAL * exp(-index / TONE_STEPS * 0.25f) }
-private val SKY_TINT_R = 0.86f
-private val SKY_TINT_G = 0.97f
-private val SKY_TINT_B = 1.2f
+private val SKY_TINT_R = 0.82f
+private val SKY_TINT_G = 0.96f
+private val SKY_TINT_B = 1.28f
 
 /**
  * Scratch planes for [astroGrade]. A timelapse reuses one instance so each frame does not
@@ -138,6 +138,9 @@ fun astroGrade(
     val reuse = workspace?.takeIf { it.width == width && it.height == height && it.size == size }
     val pixels = reuse?.pixels ?: IntArray(size)
     if (width < 2 || height < 2 || red.size < size || green.size < size || blue.size < size) return pixels
+    // The linear stack is already a tight point. The night curve lifts the faint wings, so those
+    // wings are pulled back toward the sky before the grade. Cores and empty sky stay as they are.
+    compressStarWings(red, green, blue, width, height, reuse)
     val planes = arrayOf(red, green, blue)
     val grid = BackgroundGrid.measure(planes, width, height)
     val wbR = (grid.median[1] / max(grid.median[0], 1f)).coerceIn(0.55f, 2.2f)
@@ -169,7 +172,10 @@ fun astroGrade(
         val sky = reuse?.wide ?: FloatArray(size)
         for (i in 0 until size) sky[i] = min(luma[i], wideCeiling)
         // The still can take a wider sky blur. Colour is blurred more than brightness.
-        blurScaled(sky, width, height, WIDE_FACTOR, WIDE_PASSES, scratch, reuse)
+        // Noisier stacks, from fewer frames, take the wider sky blur. Stars stay out of that copy.
+        val skyFactor = skyBlurFactor(sigmaUsed)
+        val skyPasses = if (sigmaUsed >= 1.6f) 3 else WIDE_PASSES
+        blurScaled(sky, width, height, skyFactor, skyPasses, scratch, reuse)
         // Colour noise lives in red-green and blue-green. Blur those in empty sky and keep star colour.
         blurSkyColourDifferences(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE, reuse)
         calmSkyChroma3x3(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE)
@@ -180,7 +186,7 @@ fun astroGrade(
     val negativeTone = TONE_NEGATIVE
     val inverseSigma = 1f / sigmaUsed
     val skyEdge = if (crisp) 2.3f else SKY_EDGE
-    val starBoost = if (crisp) 0.3f else 0f
+    val starBoost = if (crisp) 0.3f else 0.05f
     if (crisp) {
         // The video already mixed the sky into luma. A shorter tone loop keeps the same curve and star cores
         // without the still-image colour blur, which this frame no longer has time for.
@@ -318,6 +324,217 @@ private fun skyMixFromStar(
 }
 
 private fun channelByte(value: Float): Int = (value.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+
+/**
+ * Pulls the faint skirt of a star back toward the sky. A pixel stays if it is the core, if it is
+ * only sky noise, if it is its own faint star, or if no nearby peak is bright enough to be a star.
+ */
+fun compressStarWings(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    width: Int,
+    height: Int,
+    reuse: AstroGradeWorkspace? = null,
+) {
+    val size = width * height
+    if (width < 8 || height < 8 || red.size < size || green.size < size || blue.size < size) return
+    val luma = reuse?.luma ?: FloatArray(size)
+    val across = reuse?.scratch ?: FloatArray(size)
+    val localMax = reuse?.wide ?: FloatArray(size)
+    parallelRows(height) { y0, y1 ->
+        for (i in y0 * width until y1 * width) {
+            luma[i] = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
+        }
+    }
+    val sky = sampledSky(luma, width, height)
+    val sigma = sampledSigma(luma, width, height, sky)
+    val starFloor = sky + 7f * sigma
+    val wingFloor = sky + sigma
+    val radius = 8
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            val row = y * width
+            for (x in 0 until width) {
+                var peak = luma[row + x]
+                val x0 = max(0, x - radius)
+                val x1 = min(width - 1, x + radius)
+                for (xx in x0..x1) {
+                    val value = luma[row + xx]
+                    if (value > peak) peak = value
+                }
+                across[row + x] = peak
+            }
+        }
+    }
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            val y0r = max(0, y - radius)
+            val y1r = min(height - 1, y + radius)
+            for (x in 0 until width) {
+                var peak = across[y * width + x]
+                for (yy in y0r..y1r) {
+                    val value = across[yy * width + x]
+                    if (value > peak) peak = value
+                }
+                localMax[y * width + x] = peak
+            }
+        }
+    }
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            if (y == 0 || y == height - 1) continue
+            val row = y * width
+            for (x in 1 until width - 1) {
+                val i = row + x
+                val peak = localMax[i]
+                if (peak < starFloor) continue
+                val value = luma[i]
+                if (value >= 0.55f * peak || value <= wingFloor) continue
+                // A nearby faint star is its own peak, so its core stays.
+                if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
+                val compressed = sky + (value - sky) * 0.22f
+                val scale = if (value > 1e-3f) compressed / value else 1f
+                red[i] *= scale
+                green[i] *= scale
+                blue[i] *= scale
+            }
+        }
+    }
+}
+
+/** Wider sky blur when the stack is still noisy. A long quiet stack keeps the tighter blur. */
+internal fun skyBlurFactor(sigma: Float): Int = when {
+    sigma >= 3.2f -> 8
+    sigma >= 1.6f -> 6
+    else -> WIDE_FACTOR
+}
+
+/**
+ * Mild unsharp on star pixels of a finished still. Sky stays as it is, so the grain does not rise.
+ */
+fun sharpenStarPixels(pixels: IntArray, width: Int, height: Int, amount: Float = 0.32f) {
+    if (width < 3 || height < 3 || pixels.size < width * height) return
+    val luma = FloatArray(width * height)
+    for (i in luma.indices) {
+        val pixel = pixels[i]
+        val r = pixel shr 16 and 0xFF
+        val g = pixel shr 8 and 0xFF
+        val b = pixel and 0xFF
+        luma[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+    }
+    val sky = sampledSky(luma, width, height)
+    val sigma = sampledSigma(luma, width, height, sky)
+    val starFloor = sky + 6f * sigma
+    val copy = pixels.copyOf()
+    parallelRows(height) { y0, y1 ->
+        for (y in y0 until y1) {
+            if (y == 0 || y == height - 1) continue
+            val row = y * width
+            for (x in 1 until width - 1) {
+                val i = row + x
+                val core = luma[i]
+                if (core < starFloor) continue
+                var sum = 0f
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        sum += luma[(y + dy) * width + (x + dx)]
+                    }
+                }
+                val blur = sum / 9f
+                if (core < blur + 1.2f) continue
+                val sharp = (core + amount * (core - blur)).coerceAtMost(255f)
+                val scale = if (core > 1e-3f) sharp / core else 1f
+                val pixel = copy[i]
+                val r = ((pixel shr 16 and 0xFF) * scale).toInt().coerceIn(0, 255)
+                val g = ((pixel shr 8 and 0xFF) * scale).toInt().coerceIn(0, 255)
+                val b = ((pixel and 0xFF) * scale).toInt().coerceIn(0, 255)
+                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+    }
+}
+
+/**
+ * Holds later timelapse frames on the first encoded sky level, so the clip does not creep brighter.
+ */
+fun lockSkyLevel(pixels: IntArray, targetSky: Float): Float {
+    if (pixels.isEmpty()) return targetSky
+    val sky = sampledPixelSky(pixels)
+    if (targetSky <= 1f) return sky
+    if (sky <= 1f) return targetSky
+    val scale = (targetSky / sky).coerceIn(0.88f, 1.12f)
+    if (kotlin.math.abs(scale - 1f) < 0.004f) return targetSky
+    for (i in pixels.indices) {
+        val pixel = pixels[i]
+        val r = ((pixel shr 16 and 0xFF) * scale).toInt().coerceIn(0, 255)
+        val g = ((pixel shr 8 and 0xFF) * scale).toInt().coerceIn(0, 255)
+        val b = ((pixel and 0xFF) * scale).toInt().coerceIn(0, 255)
+        pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    return targetSky
+}
+
+private fun sampledPixelSky(pixels: IntArray): Float {
+    val step = max(1, pixels.size / 4096)
+    val sample = FloatArray((pixels.size + step - 1) / step)
+    var n = 0
+    var i = 0
+    while (i < pixels.size && n < sample.size) {
+        val pixel = pixels[i]
+        val r = pixel shr 16 and 0xFF
+        val g = pixel shr 8 and 0xFF
+        val b = pixel and 0xFF
+        sample[n++] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        i += step
+    }
+    java.util.Arrays.sort(sample, 0, n)
+    return sample[n / 2]
+}
+
+private fun sampledSky(luma: FloatArray, width: Int, height: Int): Float {
+    val stepX = max(1, width / 96)
+    val stepY = max(1, height / 64)
+    val sample = FloatArray(((width + stepX - 1) / stepX) * ((height + stepY - 1) / stepY))
+    var count = 0
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x < width) {
+            sample[count++] = luma[y * width + x]
+            x += stepX
+        }
+        y += stepY
+    }
+    if (count < 8) return 0f
+    java.util.Arrays.sort(sample, 0, count)
+    return sample[count / 2]
+}
+
+private fun sampledSigma(luma: FloatArray, width: Int, height: Int, sky: Float): Float {
+    val stepX = max(1, width / 96)
+    val stepY = max(1, height / 64)
+    var sum = 0.0
+    var squares = 0.0
+    var count = 0
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x < width) {
+            val value = luma[y * width + x]
+            if (value <= sky + 8f) {
+                sum += value
+                squares += value * value
+                count += 1
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    if (count < 8) return 0.25f
+    val mean = sum / count
+    return kotlin.math.sqrt((squares / count - mean * mean).coerceAtLeast(0.0)).toFloat().coerceAtLeast(0.25f)
+}
 
 /** Spread of the sky noise, taken from the dimmer 90% of a sample so stars do not inflate it. */
 private fun noiseSigma(luma: FloatArray, width: Int, height: Int): Float {
@@ -522,7 +739,7 @@ private class BackgroundGrid(
                 if (local > 1f && lumaMedian > 1f) {
                     // Partial flatten: lens falloff is reduced, a real sky gradient is left visible.
                     val raw = (lumaMedian / local).coerceIn(0.65f, 3.2f)
-                    1f + (raw - 1f) * 0.72f
+                    1f + (raw - 1f) * 0.55f
                 } else {
                     1f
                 }

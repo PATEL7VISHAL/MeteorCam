@@ -30,6 +30,7 @@ internal class TimelapsePipeline(
     private val gradeThread = Thread(::gradeLoop, "meteorcam-grade")
     private val encodeThread = Thread(::encodeLoop, "meteorcam-encode")
     private var primed = false
+    private var skyLock = -1f
 
     val droppedFrames: Int get() = dropped.get()
     val failedFrames: Int get() = failures.get()
@@ -114,6 +115,7 @@ internal class TimelapsePipeline(
                 continue
             }
             try {
+                skyLock = com.meteorcam.session.stack.lockSkyLevel(graded.pixels, skyLock)
                 encodeFrame?.invoke(graded)
             } catch (error: Throwable) {
                 failures.incrementAndGet()

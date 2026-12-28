@@ -25,13 +25,14 @@ internal class StackWorker(
     private val align: Boolean,
     maxUnalignedFrames: Int = unalignedKeepFrames(500_000_000L),
     applyRotation: Boolean = true,
+    nearestTurn: Boolean = false,
     val integrating: Boolean = true,
     makeFrame: ((ShortArray) -> GradedFrame?)? = null,
     encodeFrame: ((GradedFrame) -> Unit)? = null,
     private var workspace: TimelapseWorkspace? = null,
 ) {
     private val buffer = RawFrameBuffer(capacity)
-    private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames, applyRotation) else null
+    private val stack = if (integrating) RunningStack(width, height, maxUnalignedFrames, applyRotation, nearestTurn) else null
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
     private val joined = AtomicBoolean(false)
@@ -491,6 +492,7 @@ internal fun writeStackPreview(
     darkSubtracted: Boolean = true,
     fullResolution: Boolean = true,
     releaseMean: (() -> Unit)? = null,
+    edgeCropPx: Int = 8,
 ) {
     if (width < 4 || height < 4 || mean.size < width * height) return
     val bias = if (darkSubtracted) 0f else blackLevel
@@ -498,7 +500,7 @@ internal fun writeStackPreview(
         try {
             writeGradedPreview(
                 store, file, mean, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
-                bin = false, releaseMean = releaseMean,
+                bin = false, releaseMean = releaseMean, edgeCropPx = edgeCropPx,
             )
             return
         } catch (_: OutOfMemoryError) {
@@ -512,7 +514,7 @@ internal fun writeStackPreview(
     }
     writeGradedPreview(
         store, file, source, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
-        bin = true, releaseMean = if (source === mean) releaseMean else null,
+        bin = true, releaseMean = if (source === mean) releaseMean else null, edgeCropPx = edgeCropPx,
     )
 }
 
@@ -529,6 +531,7 @@ private fun writeGradedPreview(
     bias: Float,
     bin: Boolean,
     releaseMean: (() -> Unit)? = null,
+    edgeCropPx: Int = 8,
 ) {
     val pattern = colorFilter ?: "RGGB"
     val outWidth = if (bin) width / 2 else width
@@ -568,10 +571,12 @@ private fun writeGradedPreview(
             }
         } else {
             demosaic(mean, width, height, pattern, bias, levelScale, red, green, blue)
+            tightenStarCores(red, green, blue, outWidth, outHeight)
         }
         releaseMean?.invoke()
         val grade = com.meteorcam.session.stack.AstroGradeWorkspace(outWidth, outHeight)
         pixels = astroGrade(red, green, blue, outWidth, outHeight, crisp = crisp, workspace = grade)
+        if (!crisp) com.meteorcam.session.stack.sharpenStarPixels(pixels, outWidth, outHeight)
     }
     var bitmap = upright(Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888), orientationDegrees, evenSize = false)
     try {
@@ -582,12 +587,27 @@ private fun writeGradedPreview(
                 bitmap = scaled
             }
         }
+        val cropped = cropStillEdges(bitmap, if (bin) edgeCropPx * 2 else edgeCropPx)
+        if (cropped !== bitmap) {
+            bitmap.recycle()
+            bitmap = cropped
+        }
         store.writeAtomically(file) { output ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
         }
     } finally {
         bitmap.recycle()
     }
+}
+
+private fun cropStillEdges(bitmap: Bitmap, inset: Int): Bitmap {
+    if (inset <= 0) return bitmap
+    val width = bitmap.width - 2 * inset
+    val height = bitmap.height - 2 * inset
+    if (width < 16 || height < 16) return bitmap
+    val evenWidth = width - width % 2
+    val evenHeight = height - height % 2
+    return Bitmap.createBitmap(bitmap, inset, inset, evenWidth, evenHeight)
 }
 
 private fun calibrated(value: Float, bias: Float, levelScale: Float): Float = (value - bias) * levelScale
@@ -612,18 +632,18 @@ private fun demosaic(
                 when (channel) {
                     0 -> {
                         red[i] = value
-                        green[i] = neighborAverage(mean, width, height, x, y, pattern, 1, bias, levelScale)
-                        blue[i] = neighborAverage(mean, width, height, x, y, pattern, 2, bias, levelScale)
+                        green[i] = greenAtRedOrBlue(mean, width, height, x, y, bias, levelScale)
+                        blue[i] = oppositeAtRedOrBlue(mean, width, height, x, y, pattern, 2, bias, levelScale)
                     }
                     2 -> {
                         blue[i] = value
-                        green[i] = neighborAverage(mean, width, height, x, y, pattern, 1, bias, levelScale)
-                        red[i] = neighborAverage(mean, width, height, x, y, pattern, 0, bias, levelScale)
+                        green[i] = greenAtRedOrBlue(mean, width, height, x, y, bias, levelScale)
+                        red[i] = oppositeAtRedOrBlue(mean, width, height, x, y, pattern, 0, bias, levelScale)
                     }
                     else -> {
                         green[i] = value
-                        red[i] = neighborAverage(mean, width, height, x, y, pattern, 0, bias, levelScale)
-                        blue[i] = neighborAverage(mean, width, height, x, y, pattern, 2, bias, levelScale)
+                        red[i] = colorAtGreen(mean, width, height, x, y, pattern, 0, bias, levelScale)
+                        blue[i] = colorAtGreen(mean, width, height, x, y, pattern, 2, bias, levelScale)
                     }
                 }
             }
@@ -631,7 +651,68 @@ private fun demosaic(
     }
 }
 
-private fun neighborAverage(
+/** Green at a red or blue site, following the smaller gradient so a star core stays tight. */
+private fun greenAtRedOrBlue(
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    bias: Float,
+    levelScale: Float,
+): Float {
+    val center = sampleAt(mean, width, height, x, y, bias, levelScale)
+    val left = sampleAt(mean, width, height, x - 1, y, bias, levelScale)
+    val right = sampleAt(mean, width, height, x + 1, y, bias, levelScale)
+    val up = sampleAt(mean, width, height, x, y - 1, bias, levelScale)
+    val down = sampleAt(mean, width, height, x, y + 1, bias, levelScale)
+    val left2 = sampleAt(mean, width, height, x - 2, y, bias, levelScale)
+    val right2 = sampleAt(mean, width, height, x + 2, y, bias, levelScale)
+    val up2 = sampleAt(mean, width, height, x, y - 2, bias, levelScale)
+    val down2 = sampleAt(mean, width, height, x, y + 2, bias, levelScale)
+    val gradH = kotlin.math.abs(left - right) + kotlin.math.abs(2f * center - left2 - right2)
+    val gradV = kotlin.math.abs(up - down) + kotlin.math.abs(2f * center - up2 - down2)
+    val horizontal = (left + right) * 0.5f + (2f * center - left2 - right2) * 0.25f
+    val vertical = (up + down) * 0.5f + (2f * center - up2 - down2) * 0.25f
+    return when {
+        gradH < gradV -> horizontal
+        gradV < gradH -> vertical
+        else -> (horizontal + vertical) * 0.5f
+    }
+}
+
+/** Red or blue at a green site, using the row or column that holds that colour. */
+private fun colorAtGreen(
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    pattern: String,
+    channel: Int,
+    bias: Float,
+    levelScale: Float,
+): Float {
+    val horizontalChannel = bayerChannel(x - 1, y, pattern)
+    return if (horizontalChannel == channel) {
+        val left = sampleAt(mean, width, height, x - 1, y, bias, levelScale)
+        val right = sampleAt(mean, width, height, x + 1, y, bias, levelScale)
+        val green = sampleAt(mean, width, height, x, y, bias, levelScale)
+        val greenLeft = sampleAt(mean, width, height, x - 2, y, bias, levelScale)
+        val greenRight = sampleAt(mean, width, height, x + 2, y, bias, levelScale)
+        (left + right) * 0.5f + (2f * green - greenLeft - greenRight) * 0.25f
+    } else {
+        val up = sampleAt(mean, width, height, x, y - 1, bias, levelScale)
+        val down = sampleAt(mean, width, height, x, y + 1, bias, levelScale)
+        val green = sampleAt(mean, width, height, x, y, bias, levelScale)
+        val greenUp = sampleAt(mean, width, height, x, y - 2, bias, levelScale)
+        val greenDown = sampleAt(mean, width, height, x, y + 2, bias, levelScale)
+        (up + down) * 0.5f + (2f * green - greenUp - greenDown) * 0.25f
+    }
+}
+
+/** The opposite colour at a red or blue site, from the four diagonal neighbours. */
+private fun oppositeAtRedOrBlue(
     mean: FloatArray,
     width: Int,
     height: Int,
@@ -644,19 +725,70 @@ private fun neighborAverage(
 ): Float {
     var sum = 0f
     var count = 0
-    for (dy in -1..1) {
-        val yy = y + dy
-        if (yy !in 0 until height) continue
-        for (dx in -1..1) {
-            if (dx == 0 && dy == 0) continue
+    for (dy in intArrayOf(-1, 1)) {
+        for (dx in intArrayOf(-1, 1)) {
             val xx = x + dx
-            if (xx !in 0 until width) continue
+            val yy = y + dy
+            if (xx !in 0 until width || yy !in 0 until height) continue
             if (bayerChannel(xx, yy, pattern) != channel) continue
-            sum += calibrated(mean[yy * width + xx], bias, levelScale)
+            sum += sampleAt(mean, width, height, xx, yy, bias, levelScale)
             count += 1
         }
     }
-    return if (count == 0) 0f else sum / count
+    return if (count == 0) sampleAt(mean, width, height, x, y, bias, levelScale) else sum / count
+}
+
+private fun sampleAt(
+    mean: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    bias: Float,
+    levelScale: Float,
+): Float {
+    val xx = x.coerceIn(0, width - 1)
+    val yy = y.coerceIn(0, height - 1)
+    return calibrated(mean[yy * width + xx], bias, levelScale)
+}
+
+/** Pulls a compact star core back toward its peak after demosaic, and leaves empty sky alone. */
+private fun tightenStarCores(
+    red: FloatArray,
+    green: FloatArray,
+    blue: FloatArray,
+    width: Int,
+    height: Int,
+) {
+    if (width < 3 || height < 3) return
+    val luma = FloatArray(width * height)
+    for (i in luma.indices) {
+        luma[i] = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
+    }
+    parallelRows(height) { from, to ->
+        for (y in from until to) {
+            if (y == 0 || y == height - 1) continue
+            val row = y * width
+            for (x in 1 until width - 1) {
+                val i = row + x
+                val core = luma[i]
+                if (core < luma[i - 1] || core < luma[i + 1] || core < luma[i - width] || core < luma[i + width]) continue
+                var sum = 0f
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        sum += luma[(y + dy) * width + (x + dx)]
+                    }
+                }
+                val blur = sum / 9f
+                if (core < blur + 1.5f) continue
+                val sharp = core + 0.28f * (core - blur)
+                val scale = if (core > 1e-3f) sharp / core else 1f
+                red[i] *= scale
+                green[i] *= scale
+                blue[i] *= scale
+            }
+        }
+    }
 }
 
 /** Maps a sensor's white level onto the 10-bit range (Pixel 6a: 1023) that the grading thresholds were tuned for. */
