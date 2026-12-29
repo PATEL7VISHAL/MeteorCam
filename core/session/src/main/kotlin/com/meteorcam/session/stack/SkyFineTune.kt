@@ -1,6 +1,9 @@
 package com.meteorcam.session.stack
 
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
 /** How far a finished photo, stacked RAW, or timelapse frame is cleaned after capture. */
@@ -14,7 +17,7 @@ enum class FineTuneStrength {
  * Cleans a finished night-sky still.
  *
  * Soft clears mid-scale sky blotches, then applies a night-sky curve that darkens the
- * background and keeps compact star cores sharp. Balanced and Strong flatten the sky
+ * background and keeps compact star cores sharp. Each star keeps its own soft fade into the sky. Balanced and Strong flatten the sky
  * further and drop isolated noise dots. Faint stars can fade; that is part of the clean.
  */
 fun fineTuneRgb(pixels: IntArray, width: Int, height: Int, strength: FineTuneStrength) {
@@ -47,6 +50,7 @@ fun fineTuneRgb(pixels: IntArray, width: Int, height: Int, strength: FineTuneStr
     restoreStarCores(pixels, original, stars)
     val sky = sampledMedian(lumaOf(pixels, size), 5)
     curveImage(pixels, width, height, sky, params.darken)
+    softenStarEdges(pixels, original, originalLuma, stars, width, height, noise0, params.edgeKeep)
 }
 
 /**
@@ -166,6 +170,7 @@ private data class RgbTune(
     val dotSigma: Float,
     val dotSupport: Int,
     val darken: Float,
+    val edgeKeep: Float,
 )
 
 private data class BayerTune(
@@ -216,6 +221,7 @@ private fun rgbParams(strength: FineTuneStrength): RgbTune = when (strength) {
         dotSigma = 0f,
         dotSupport = 0,
         darken = 1.0f,
+        edgeKeep = 0.92f,
     )
     FineTuneStrength.BALANCED -> RgbTune(
         structure = listOf(StructurePass(2, 0.55f), StructurePass(3, 0.42f)),
@@ -227,6 +233,7 @@ private fun rgbParams(strength: FineTuneStrength): RgbTune = when (strength) {
         dotSigma = 4.2f,
         dotSupport = 1,
         darken = 1.02f,
+        edgeKeep = 0.82f,
     )
     FineTuneStrength.STRONG -> RgbTune(
         structure = listOf(StructurePass(2, 0.42f), StructurePass(4, 0.30f)),
@@ -238,6 +245,7 @@ private fun rgbParams(strength: FineTuneStrength): RgbTune = when (strength) {
         dotSigma = 3.8f,
         dotSupport = 2,
         darken = 0.98f,
+        edgeKeep = 0.62f,
     )
 }
 
@@ -485,10 +493,120 @@ private fun restoreStarCores(
     }
 }
 
+private val EDGE_DX = floatArrayOf(1f, -1f, 0f, 0f, 0.7071f, -0.7071f, 0.7071f, -0.7071f)
+private val EDGE_DY = floatArrayOf(0f, 0f, 1f, -1f, 0.7071f, 0.7071f, -0.7071f, -0.7071f)
+
+/**
+ * Gives each kept star back the soft fade around its core. The reach is measured on the star
+ * itself, so a small preview and the full photo get the same look. The fade follows the star's
+ * own profile between the cleaned sky and the cleaned core, and only light that stands clear of
+ * the grain is brought back. Broad bright areas keep their plain restore.
+ */
+private fun softenStarEdges(
+    pixels: IntArray,
+    original: IntArray,
+    luma: FloatArray,
+    stars: BooleanArray,
+    width: Int,
+    height: Int,
+    noise: Float,
+    keep: Float,
+) {
+    val limit = (max(width, height) / 160).coerceIn(8, 24)
+    val ring = FloatArray(8)
+    val reach = FloatArray(8)
+    val grain = max(3f, 2.5f * min(noise, 4f))
+    fun at(x: Int, y: Int, k: Int, d: Float): Int {
+        val xx = (x + EDGE_DX[k] * d).roundToInt().coerceIn(0, width - 1)
+        val yy = (y + EDGE_DY[k] * d).roundToInt().coerceIn(0, height - 1)
+        return yy * width + xx
+    }
+    fun median(): Float {
+        ring.sort()
+        return 0.5f * (ring[3] + ring[4])
+    }
+    for (y in 1 until height - 1) {
+        for (x in 1 until width - 1) {
+            val i = y * width + x
+            if (!stars[i]) continue
+            val peak = luma[i]
+            if (!isStarSeed(luma, width, i, peak)) continue
+            for (k in 0 until 8) ring[k] = luma[at(x, y, k, limit.toFloat())]
+            val sky = median()
+            val rise = peak - sky
+            if (rise < 12f) continue
+            val cut = sky + max(grain, 0.12f * rise)
+            for (k in 0 until 8) {
+                var d = 1
+                while (d < limit && luma[at(x, y, k, d.toFloat())] > cut) d++
+                reach[k] = d.toFloat()
+            }
+            reach.sort()
+            val extent = 0.5f * (reach[3] + reach[4])
+            // Light that never falls off, or runs one way only, is not a star.
+            if (extent >= limit || reach[6] > 3f * reach[1] + 2f) continue
+            val outer = min(limit.toFloat(), extent * 1.35f + 1f)
+            for (k in 0 until 8) ring[k] = lumaOf(pixels[at(x, y, k, outer + 1f)])
+            val cleanedSky = median()
+            val core = lumaOf(pixels[i])
+            if (core <= cleanedSky + 8f) continue
+            // Fainter stars stay a little tighter than bright ones.
+            val gain = (core - cleanedSky) / rise * keep * (0.75f + 0.25f * smoothStep((rise - 60f) / 120f))
+            val inner = extent * 0.6f
+            val span = max(6f, 0.15f * rise)
+            val r = outer.toInt()
+            for (yy in max(0, y - r)..min(height - 1, y + r)) {
+                for (xx in max(0, x - r)..min(width - 1, x + r)) {
+                    val j = yy * width + xx
+                    if (stars[j]) continue
+                    val d = sqrt(((xx - x) * (xx - x) + (yy - y) * (yy - y)).toFloat())
+                    if (d >= outer) continue
+                    val excess = luma[j] - sky
+                    if (excess <= grain) continue
+                    val weight = smoothStep((outer - d) / (outer - inner)) * smoothStep((excess - grain) / span)
+                    if (weight <= 0f) continue
+                    val target = cleanedSky + min(excess, rise) * gain
+                    val now = lumaOf(pixels[j])
+                    if (target <= now) continue
+                    val next = now + (target - now) * weight
+                    val src = original[j]
+                    val scale = next / luma[j]
+                    pixels[j] = pack(channel(src, 16) * scale, channel(src, 8) * scale, channel(src, 0) * scale)
+                }
+            }
+        }
+    }
+}
+
+/** One seed per star, also on a flat clipped top. */
+private fun isStarSeed(luma: FloatArray, width: Int, i: Int, value: Float): Boolean =
+    value > luma[i - width - 1] && value > luma[i - width] && value > luma[i - width + 1] && value > luma[i - 1] &&
+        value >= luma[i + 1] && value >= luma[i + width - 1] && value >= luma[i + width] && value >= luma[i + width + 1]
+
+private fun smoothStep(t: Float): Float {
+    val c = t.coerceIn(0f, 1f)
+    return c * c * (3f - 2f * c)
+}
+
+/** Bright pixels come back whole, and the light just below them fades in so star edges stay soft. */
 private fun restoreBrightPixels(pixels: IntArray, original: IntArray, starFloor: Float) {
     val floor = starFloor.toInt()
+    val fade = 12
     for (i in pixels.indices) {
-        if (luma8(original[i]) >= floor) pixels[i] = original[i]
+        val src = original[i]
+        val value = luma8(src)
+        if (value >= floor) {
+            pixels[i] = src
+        } else if (value > floor - fade) {
+            val now = pixels[i]
+            val w = (value - (floor - fade)) * 256 / fade
+            val k = 256 - w
+            pixels[i] = pack8(
+                (((now shr 16) and 0xFF) * k + ((src shr 16) and 0xFF) * w + 128) shr 8,
+                (((now shr 8) and 0xFF) * k + ((src shr 8) and 0xFF) * w + 128) shr 8,
+                ((now and 0xFF) * k + (src and 0xFF) * w + 128) shr 8,
+            )
+        }
     }
 }
 

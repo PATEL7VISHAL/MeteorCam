@@ -154,12 +154,19 @@ private const val GLOW_REACH = 16
 private const val WIDE_CONTRAST = 0.6f
 private const val WHITE_SIGMAS = 60f
 private const val TONE_STEPS = 16f
+private const val SPECKLE_KEEP = 0.5f
+private const val SPECKLE_FROM = 1.0f
+private const val SPECKLE_SPAN = 2.0f
+private const val MOTTLE_KEEP = 0.2f
+private const val MOTTLE_REACH = 4f
 
 // Tone curve sampled at 1/16 sigma steps so the pixel loop does no transcendental math.
 private val TONE_POSITIVE = FloatArray((WHITE_SIGMAS * TONE_STEPS).toInt() + 1) { index ->
     PEDESTAL + (1f - PEDESTAL) * asinh(index / TONE_STEPS * CURVE) / asinh(WHITE_SIGMAS * CURVE)
 }
 private val TONE_NEGATIVE = FloatArray(16 * TONE_STEPS.toInt()) { index -> PEDESTAL * exp(-index / TONE_STEPS * 0.25f) }
+private val VIDEO_TONE_POSITIVE = videoTone(TONE_POSITIVE, TONE_STEPS, PEDESTAL)
+private val VIDEO_TONE_NEGATIVE = videoToneBelow(TONE_NEGATIVE.size, TONE_STEPS)
 private val SKY_TINT_R = 0.82f
 private val SKY_TINT_G = 0.96f
 private val SKY_TINT_B = 1.28f
@@ -186,7 +193,8 @@ class AstroGradeWorkspace(val width: Int, val height: Int) {
  * The sky gradient and lens vignetting are measured on a coarse grid and removed, so the whole
  * frame sits on one level. That level is then lifted to a dark blue pedestal instead of being
  * clipped to black, noise below it is compressed softly, colour is blurred more than brightness,
- * and a light saturation keeps a hint of star colour without baking a strong cast into the JPEG.
+ * and a light, limited saturation keeps some star colour without baking a strong cast into the JPEG.
+ * A still spreads its highlights up to its brightest stars and gives only those a faint glow.
  * The stacked RAW stays linear, so a later edit can still raise saturation. The planes are overwritten.
  */
 fun astroGrade(
@@ -231,6 +239,8 @@ fun astroGrade(
     val raw = reuse?.raw ?: FloatArray(size)
     System.arraycopy(luma, 0, raw, 0, size)
     boxBlur(luma, scratch, width, height)
+    var stars: StillStars? = null
+    var colours: StarColours? = null
     val wide = if (crisp) {
         raw
     } else {
@@ -243,20 +253,24 @@ fun astroGrade(
         val skyFactor = skyBlurFactor(sigmaUsed)
         val skyPasses = if (sigmaUsed >= 1.6f) 3 else WIDE_PASSES
         blurScaled(sky, width, height, skyFactor, skyPasses, scratch, reuse, glowLimit = GLOW_LIMIT * sigmaUsed, glowSource = raw, glowFloor = 25f * sigmaUsed, support = luma, sigma = sigmaUsed)
+        // Star colour is measured before the colour blur touches it.
+        val found = findStillStars(raw, luma, width, height, sampledSky(sky, width, height), sigmaUsed)
+        stars = found
+        colours = measureStarColours(red, green, blue, width, height, found, scratch, gainR, gainB)
         // Colour noise lives in red-green and blue-green. Blur those in empty sky and keep star colour.
         blurSkyColourDifferences(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE, reuse)
         calmSkyChroma3x3(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE)
         sky
     }
 
-    val positiveTone = TONE_POSITIVE
-    val negativeTone = TONE_NEGATIVE
     val inverseSigma = 1f / sigmaUsed
-    val skyEdge = if (crisp) 2.3f else SKY_EDGE
+    val skyEdge = if (crisp) CRISP_SKY_EDGE else SKY_EDGE
     val starBoost = if (crisp) 0.3f else 0.05f
     if (crisp) {
         // The video already mixed the sky into luma. A shorter tone loop keeps the same curve and star cores
         // without the still-image colour blur, which this frame no longer has time for.
+        val positiveTone = VIDEO_TONE_POSITIVE
+        val negativeTone = VIDEO_TONE_NEGATIVE
         parallelRows(height) { y0, y1 ->
             val start = y0 * width
             val end = y1 * width
@@ -287,6 +301,12 @@ fun astroGrade(
     }
     // The wide copy still carries slow mottling from the stack. Its contrast around the sky level is reduced.
     val wideMid = sampledSky(wide, width, height) * inverseSigma
+    val found = stars!!
+    val tints = colours!!
+    val positiveTone = stillTone(TONE_POSITIVE, TONE_STEPS, found, size)
+    val negativeTone = TONE_NEGATIVE
+    val mottle = mottleSpread(wide, width, height, wideMid * sigmaUsed) * inverseSigma * MOTTLE_REACH
+    val mottle2 = max(mottle * mottle, 1e-4f)
     parallelRows(height) { y0, y1 ->
         for (y in y0 until y1) {
             for (x in 0 until width) {
@@ -297,16 +317,24 @@ fun astroGrade(
                 val skyMix = skyMixFromStar(raw[i], luma[i], wide[i], inverseSigma, skyEdge)
                 // Stars use the unblurred luma so their cores stay crisp; only the sky takes the 3x3 blur.
                 val sharp = raw[i] * inverseSigma + (soft - raw[i] * inverseSigma) * skyMix
-                val wideSignal = wideMid + (wide[i] * inverseSigma - wideMid) * WIDE_CONTRAST
-                val signal = sharp + (wideSignal - sharp) * skyMix + starBoost * (1f - skyMix) * max(sharp - wideSignal, 0f)
+                // Small swings the size of the mottling are mostly removed. Larger, real structure keeps more.
+                val swing = wide[i] * inverseSigma - wideMid
+                val wideSignal = wideMid + swing * (MOTTLE_KEEP + (WIDE_CONTRAST - MOTTLE_KEEP) * (swing * swing / (swing * swing + mottle2)))
+                val excess = starBoost * (1f - skyMix) * max(sharp - wideSignal, 0f)
+                // The faintest points are eased toward the sky. The 3x3 copy decides, so the
+                // wings of a clear star keep their light and its size holds.
+                val held = (luma[i] - wide[i]) * inverseSigma
+                val calm = SPECKLE_KEEP + (1f - SPECKLE_KEEP) * ease((held - SPECKLE_FROM) / SPECKLE_SPAN)
+                val lifted = sharp + (wideSignal - sharp) * skyMix + excess
+                val signal = if (lifted > wideSignal) wideSignal + (lifted - wideSignal) * calm else lifted
                 val tone = if (signal < 0f) {
                     negativeTone[min((-signal * TONE_STEPS).toInt(), negativeTone.size - 1)]
                 } else {
                     positiveTone[min((signal * TONE_STEPS).toInt(), positiveTone.size - 1)]
                 }
-                val r = red[i] * gainR
+                val r = red[i] * tints.gainR
                 val g = green[i] * wbG
-                val b = blue[i] * gainB
+                val b = blue[i] * tints.gainB
                 val smoothLuma = 0.25f * r + 0.5f * g + 0.25f * b
                 // Colour offset relative to local brightness, damped where only noise is present.
                 val damp = SKY_CHROMA_KEEP.let { 1f + (it - 1f) * skyMix } / max(kotlin.math.abs(smoothLuma) + 2f * sigmaUsed, 1e-3f)
@@ -314,9 +342,25 @@ fun astroGrade(
                 val tintR = 1f + (SKY_TINT_R - 1f) * skyWeight
                 val tintG = 1f + (SKY_TINT_G - 1f) * skyWeight
                 val tintB = 1f + (SKY_TINT_B - 1f) * skyWeight
-                val rv = tone * (1f + SATURATION * ((r - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * tintR
-                val gv = tone * (1f + SATURATION * ((g - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * tintG
-                val bv = tone * (1f + SATURATION * ((b - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * tintB
+                var cr = SATURATION * ((r - smoothLuma) * damp).coerceIn(-0.9f, 3f)
+                var cg = SATURATION * ((g - smoothLuma) * damp).coerceIn(-0.9f, 3f)
+                var cb = SATURATION * ((b - smoothLuma) * damp).coerceIn(-0.9f, 3f)
+                var level = tone
+                // Clear stars take one even colour measured over the whole star.
+                val owner = tints.owner[i].toInt() - 1
+                if (owner >= 0 && skyMix < 1f) {
+                    val share = tints.share[owner] * (1f - skyMix)
+                    val at = owner * 3
+                    cr += (tints.offsets[at] - cr) * share
+                    cg += (tints.offsets[at + 1] - cg) * share
+                    cb += (tints.offsets[at + 2] - cb) * share
+                    // Leave some room under white, or the brightest channel clips and the colour is lost.
+                    val over = tone * (1f + max(cr, max(cg, cb))) - 1f
+                    if (over > 0f) level = tone - 0.8f * over * share
+                }
+                val rv = level * (1f + cr) * tintR
+                val gv = level * (1f + cg) * tintG
+                val bv = level * (1f + cb) * tintB
                 pixels[i] = (0xFF shl 24) or
                     (channelByte(rv) shl 16) or
                     (channelByte(gv) shl 8) or
@@ -324,6 +368,7 @@ fun astroGrade(
             }
         }
     }
+    addStarGlow(pixels, raw, luma, width, height, found)
     return pixels
 }
 
@@ -855,6 +900,26 @@ private fun noiseSigma(luma: FloatArray, width: Int, height: Int): Float {
         squares += d * d
     }
     return kotlin.math.sqrt(squares / limit).toFloat().coerceAtLeast(0.25f)
+}
+
+/** Typical swing of the blurred sky about [mid], from the median absolute deviation of a sample. */
+private fun mottleSpread(wide: FloatArray, width: Int, height: Int, mid: Float): Float {
+    val stepX = max(1, width / 96)
+    val stepY = max(1, height / 64)
+    val sample = FloatArray(((width + stepX - 1) / stepX) * ((height + stepY - 1) / stepY))
+    var count = 0
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x < width) {
+            sample[count++] = kotlin.math.abs(wide[y * width + x] - mid)
+            x += stepX
+        }
+        y += stepY
+    }
+    if (count < 16) return 0f
+    java.util.Arrays.sort(sample, 0, count)
+    return 1.4826f * sample[count / 2]
 }
 
 /** Coarse low-percentile map of each channel. Stars barely move it, gradients and vignetting show up in it. */
@@ -1624,12 +1689,12 @@ fun gradeStarBalance(
     skyB: Float,
 ): Pair<Float, Float> = starBalance(red, green, blue, luma, width, height, sigma, skyR, skyB)
 
-fun crispTonePositive(): FloatArray = TONE_POSITIVE
+fun crispTonePositive(): FloatArray = VIDEO_TONE_POSITIVE
 
-fun crispToneNegative(): FloatArray = TONE_NEGATIVE
+fun crispToneNegative(): FloatArray = VIDEO_TONE_NEGATIVE
 
 const val CRISP_TONE_STEPS = TONE_STEPS
-const val CRISP_SKY_EDGE = 2.3f
+const val CRISP_SKY_EDGE = 3.2f
 const val CRISP_SATURATION = SATURATION
 val CRISP_SKY_TINT_R = SKY_TINT_R
 val CRISP_SKY_TINT_G = SKY_TINT_G

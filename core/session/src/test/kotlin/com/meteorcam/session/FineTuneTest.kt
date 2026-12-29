@@ -95,6 +95,25 @@ class FineTuneTest {
     }
 
     @Test
+    fun softRgbKeepsTheFadeAroundAStar() {
+        val width = 400
+        val height = 400
+        val pixels = IntArray(width * height) { i ->
+            val dx = (i % width - 200).toFloat()
+            val dy = (i / width - 200).toFloat()
+            val v = (40 + 200 * kotlin.math.exp(-(dx * dx + dy * dy) / 10f)).toInt()
+            rgb(v, v, v)
+        }
+        fineTuneRgb(pixels, width, height, FineTuneStrength.SOFT)
+        val c = 200 * width + 200
+        val sky = luma(pixels[c + 60])
+        val profile = (0..10).map { luma(pixels[c + it]) }
+        assertTrue("fade $profile", profile[3] > sky + 60f && profile[4] > sky + 20f)
+        for (k in 1..10) assertTrue("fade $profile", profile[k] <= profile[k - 1] + 1f)
+        assertTrue("fade $profile", abs(profile[10] - sky) < 3f)
+    }
+
+    @Test
     fun videoStrongLowersSkyNoiseAndKeepsAStar() {
         val width = 48
         val height = 48
