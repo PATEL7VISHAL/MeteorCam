@@ -49,9 +49,32 @@ class AstroSmoothing(private val keep: Float = 0.8f) {
  * A pixel that jumps well above that average is shown as it is, so a one-frame meteor stays bright.
  * That first jump stays out of the average, so it leaves no trail. A pixel that is still bright
  * on the next frame is a lasting change, and the average follows it.
+ * With a known [width], fainter streaks found by their shape are kept the same way.
  * Used by one thread only, one instance per run.
  */
-class TemporalMean(private val window: Int) {
+class TemporalMean(private val window: Int, private val width: Int = 0) {
+    private var streaks: StreakFinder? = null
+    private val streakList = ArrayList<Int>()
+    /** Number of frames in which a streak shape was found. */
+    @Volatile var streakFrames: Int = 0
+        private set
+
+    /** Frees the averaged planes after the last frame. The streak record stays. */
+    fun release() {
+        mean = null
+        streaks = null
+        jumped = LongArray(0)
+    }
+
+    /** Report line naming the first streak frames, or null when none were seen. */
+    fun streakNote(): String? {
+        val total = streakFrames
+        if (total == 0) return null
+        val first = synchronized(streakList) { streakList.joinToString(", ") }
+        val where = if (total > 10) "first at $first" else "at $first"
+        return "Possible streaks in $total video frames ($where). Meteors, satellites, and aircraft can all leave one."
+    }
+
     private var mean: Array<FloatArray>? = null
     private var seen = 0
     private var noise = 0f
@@ -65,6 +88,7 @@ class TemporalMean(private val window: Int) {
         if (state == null || state[0].size != red.size) {
             mean = arrayOf(red.copyOf(), green.copyOf(), blue.copyOf())
             jumped = LongArray((red.size + 63) / 64)
+            streaks = if (width > 0 && StreakFinder.fits(width, red.size / width)) StreakFinder(width, red.size / width) else null
             seen = 1
             noise = 0f
             return
@@ -79,9 +103,17 @@ class TemporalMean(private val window: Int) {
         // Well clear of ordinary noise at any ISO, so the sky keeps its full smoothing.
         val floor = max(12f, noise * 10f)
         val bits = jumped
+        val finder = streaks
+        val planes = if (finder != null) arrayOf(red, green, blue) else null
+        val found = if (finder != null && planes != null) finder.find(planes, state, noise) else 0
         // Split on whole words so two threads never write the same bits.
         parallelRows(bits.size) { w0, w1 ->
             FrameLoops.temporalBlend(red, green, blue, mr, mg, mb, bits, w0 * 64, min(mg.size, w1 * 64), weight, floor)
+        }
+        if (found > 0 && finder != null && planes != null) {
+            finder.restore(planes, state, bits)
+            streakFrames += 1
+            synchronized(streakList) { if (streakList.size < 10) streakList += seen }
         }
     }
 
@@ -384,38 +416,28 @@ fun compressStarWings(
     val keep = if (liftSkirt) 0.22f else 0.40f
     // On a night frame only a few pixels are bright enough to count as a star, so their reach is
     // marked directly. A frame full of bright pixels keeps the two-pass scan.
-    if (luma.size == size && FrameLoops.countAtLeast(luma, starFloor, size / 500) <= size / 500) {
+    if (!liftSkirt && luma.size == size) {
+        val bright = brightPixels(luma, width, height, starFloor, size / 500)
+        if (bright != null) {
+            WingLoops.compressSparse(red, green, blue, luma, localMax, bright, width, height, radius, sky, starFloor, wingFloor, keep)
+            return
+        }
+    }
+    if (liftSkirt && luma.size == size && FrameLoops.countAtLeast(luma, starFloor, size / 500) <= size / 500) {
         FrameLoops.sparseMax(luma, localMax, width, height, radius, starFloor)
     } else {
         parallelRows(height) { y0, y1 ->
-            for (y in y0 until y1) {
-                val row = y * width
-                for (x in 0 until width) {
-                    var peak = luma[row + x]
-                    val x0 = max(0, x - radius)
-                    val x1 = min(width - 1, x + radius)
-                    for (xx in x0..x1) {
-                        val value = luma[row + xx]
-                        if (value > peak) peak = value
-                    }
-                    across[row + x] = peak
-                }
-            }
+            WingLoops.maxAcross(luma, across, width, radius, y0, y1)
         }
         parallelRows(height) { y0, y1 ->
-            for (y in y0 until y1) {
-                val y0r = max(0, y - radius)
-                val y1r = min(height - 1, y + radius)
-                for (x in 0 until width) {
-                    var peak = across[y * width + x]
-                    for (yy in y0r..y1r) {
-                        val value = across[yy * width + x]
-                        if (value > peak) peak = value
-                    }
-                    localMax[y * width + x] = peak
-                }
-            }
+            WingLoops.maxDown(across, localMax, width, height, radius, y0, y1)
         }
+    }
+    if (!liftSkirt) {
+        parallelRows(height) { y0, y1 ->
+            WingLoops.compressLive(red, green, blue, luma, localMax, width, height, y0, y1, sky, starFloor, wingFloor, keep)
+        }
+        return
     }
     parallelRows(height) { y0, y1 ->
         val nearby = FloatArray(8)
@@ -438,8 +460,6 @@ fun compressStarWings(
                     // A sharp star already falls off here, so its size stays as it is.
                     val compressed = localSky + (value - localSky) * keep
                     if (compressed < localSky) localSky else compressed
-                } else if (!liftSkirt) {
-                    continue
                 } else {
                     // Still only: a bloomed star stays bright farther out. Leave the core and the
                     // first wing, and pull that wider skirt. A compact star never enters this path.
@@ -457,8 +477,7 @@ fun compressStarWings(
             }
         }
     }
-    // The still preview can spend this pass. The live 0.5 s grade skips it so the queue keeps up.
-    if (!liftSkirt) return
+    // The still preview can spend this pass. The live 0.5 s grade returns above so the queue keeps up.
     // A dark noise pixel beside the skirt is left alone by the compress, and it reads as a small
     // dark spot around the star. Lift those skirt pixels back to the local sky.
     parallelRows(height) { y0, y1 ->
@@ -466,33 +485,10 @@ fun compressStarWings(
     }
     val liftRadius = 7
     parallelRows(height) { y0, y1 ->
-        for (y in y0 until y1) {
-            val row = y * width
-            for (x in 0 until width) {
-                var peak = luma[row + x]
-                val x0 = max(0, x - liftRadius)
-                val x1 = min(width - 1, x + liftRadius)
-                for (xx in x0..x1) {
-                    val value = luma[row + xx]
-                    if (value > peak) peak = value
-                }
-                across[row + x] = peak
-            }
-        }
+        WingLoops.maxAcross(luma, across, width, liftRadius, y0, y1)
     }
     parallelRows(height) { y0, y1 ->
-        for (y in y0 until y1) {
-            val y0r = max(0, y - liftRadius)
-            val y1r = min(height - 1, y + liftRadius)
-            for (x in 0 until width) {
-                var peak = across[y * width + x]
-                for (yy in y0r..y1r) {
-                    val value = across[yy * width + x]
-                    if (value > peak) peak = value
-                }
-                localMax[y * width + x] = peak
-            }
-        }
+        WingLoops.maxDown(across, localMax, width, height, liftRadius, y0, y1)
     }
     parallelRows(height) { y0, y1 ->
         val nearby = FloatArray(8)
@@ -519,6 +515,26 @@ fun compressStarWings(
             }
         }
     }
+}
+
+/** Sorted indices of pixels at or above [floor], or null when there are more than [limit]. */
+private fun brightPixels(luma: FloatArray, width: Int, height: Int, floor: Float, limit: Int): IntArray? {
+    val parts = java.util.TreeMap<Int, IntArray>()
+    val over = java.util.concurrent.atomic.AtomicBoolean(false)
+    parallelRows(height) { y0, y1 ->
+        val found = WingLoops.bright(luma, width, y0, y1, floor, limit)
+        if (found == null) over.set(true) else synchronized(parts) { parts[y0] = found }
+    }
+    if (over.get()) return null
+    val total = parts.values.sumOf { it.size }
+    if (total > limit) return null
+    val all = IntArray(total)
+    var at = 0
+    for (part in parts.values) {
+        System.arraycopy(part, 0, all, at, part.size)
+        at += part.size
+    }
+    return all
 }
 
 private val LOCAL_SKY_DX = intArrayOf(-12, 12, 0, 0, -12, 12, -12, 12)
@@ -699,13 +715,7 @@ fun lockSkyLevel(pixels: IntArray, targetSky: Float): Float {
     if (sky <= 1f) return targetSky
     val scale = (targetSky / sky).coerceIn(0.88f, 1.12f)
     if (kotlin.math.abs(scale - 1f) < 0.004f) return targetSky
-    for (i in pixels.indices) {
-        val pixel = pixels[i]
-        val r = ((pixel shr 16 and 0xFF) * scale).toInt().coerceIn(0, 255)
-        val g = ((pixel shr 8 and 0xFF) * scale).toInt().coerceIn(0, 255)
-        val b = ((pixel and 0xFF) * scale).toInt().coerceIn(0, 255)
-        pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-    }
+    YuvWriter.scale(pixels, scale)
     return targetSky
 }
 

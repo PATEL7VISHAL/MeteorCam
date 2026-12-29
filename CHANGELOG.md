@@ -2,8 +2,12 @@
 
 ## 0.0.50-beta
 
+- A short-shutter stack places each frame once in the first frame's orientation, so edge stars stay sharp on longer runs. The measured sky turn is steadied across recent frames.
+- The resample for shutters of 1 s and longer, the video colour conversion, and the live star-wing pass run faster with the same result.
+- Fainter streaks found by their shape are kept in their video frame, and the session report lists those frames.
+- The video queue holds at most three frames, so a reused buffer is never overwritten while it is being encoded.
 - The light path measures only the strongest star candidates, and the per-frame pixel loops for stacking and video run faster.
-- The phone benchmark times overlapping stages together on a realistic noisy sky and spreads the occasional mean rotate across frames. Saved results are measured again.
+- The phone benchmark times overlapping stages together on a realistic noisy sky. Saved results are measured again.
 - The video takes each RAW frame as soon as it is copied. A full stack queue no longer drops that frame from the timelapse. A sudden bright meteor is kept in its own frame instead of being averaged into the neighbours.
 - The live grade reuses the star-wing buffers, star detection reuses its bin arrays, and the saved phone timing is used only for the same lens and RAW size.
 - A 0.5 s stack rotates the mean when the sky turns, then stays on the fast shift, so fewer frames miss the queue.

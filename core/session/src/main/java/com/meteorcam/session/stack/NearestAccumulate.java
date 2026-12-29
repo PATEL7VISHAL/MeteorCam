@@ -1,14 +1,13 @@
 package com.meteorcam.session.stack;
 
 /**
- * Nearest same-colour resample used by a short-shutter stack.
- * The math matches the previous row scan: rotate, snap to the same Bayer site, skip hot pixels,
- * subtract the packed dark, and fold the sample into the running mean.
- * Destination tiles keep the rotated source samples in cache.
+ * Nearest same-colour resample used by a short-shutter stack. Each frame is placed once, straight
+ * into the first frame's orientation, so the mean itself is never resampled.
+ *
+ * Along one row the offset to the nearest same-colour sample stays constant for a long run of
+ * pixels. Each run is folded in with the same tight loop as the plain shift.
  */
 final class NearestAccumulate {
-    private static final int TILE = 64;
-
     private NearestAccumulate() {}
 
     static void add(
@@ -25,49 +24,51 @@ final class NearestAccumulate {
         float shiftY,
         float angle
     ) {
-        float cx = (width - 1) * 0.5f;
-        float cy = (height - 1) * 0.5f;
-        float cosA = (float) Math.cos(angle);
-        float sinA = (float) Math.sin(angle);
-        int maxX = width - 1;
-        int maxY = height - 1;
-        boolean haveDark = dark != null;
-        boolean haveSkip = skipBits != null;
-        for (int tileY = fromY; tileY < toY; tileY += TILE) {
-            int tileYEnd = Math.min(toY, tileY + TILE);
-            for (int tileX = 0; tileX < width; tileX += TILE) {
-                int tileXEnd = Math.min(width, tileX + TILE);
-                for (int y = tileY; y < tileYEnd; y++) {
-                    float dy = y - cy;
-                    int destinationRow = y * width;
-                    int yParity = y & 1;
-                    float sourceX = cosA * (tileX - cx) - sinA * dy + cx + shiftX;
-                    float sourceY = sinA * (tileX - cx) + cosA * dy + cy + shiftY;
-                    for (int x = tileX; x < tileXEnd; x++) {
-                        float sampleX = sourceX;
-                        float sampleY = sourceY;
-                        sourceX += cosA;
-                        sourceY += sinA;
-                        int nearestX = (int) Math.rint(sampleX);
-                        int nearestY = (int) Math.rint(sampleY);
-                        if ((nearestX & 1) != (x & 1)) nearestX += sampleX >= nearestX ? 1 : -1;
-                        if ((nearestY & 1) != yParity) nearestY += sampleY >= nearestY ? 1 : -1;
-                        if (nearestX < 0 || nearestY < 0 || nearestX > maxX || nearestY > maxY) continue;
-                        int source = nearestY * width + nearestX;
-                        if (haveSkip && ((skipBits[source >>> 6] >>> (source & 63)) & 1L) != 0L) continue;
-                        int destination = destinationRow + x;
-                        int raw = samples[source] & 0xFFFF;
-                        float value = haveDark
-                            ? raw - (dark[source] & 0xFFFF) * 0.0625f
-                            : raw;
-                        int next = (count[destination] & 0xFFFF) + 1;
-                        if (next > 65535) next = 65535;
-                        count[destination] = (short) next;
-                        float previous = mean[destination];
-                        mean[destination] = previous + (value - previous) / next;
+        double cx = (width - 1) * 0.5;
+        double cy = (height - 1) * 0.5;
+        double cosA = Math.cos(angle);
+        double sinA = Math.sin(angle);
+        // Change of the source offset per destination pixel along a row.
+        double stepX = cosA - 1.0;
+        double stepY = sinA;
+        for (int y = fromY; y < toY; y++) {
+            double dy = y - cy;
+            double baseX = cosA * -cx - sinA * dy + cx + shiftX;
+            double baseY = sinA * -cx + cosA * dy + cy + shiftY - y;
+            int row = y * width;
+            int x = 0;
+            while (x < width) {
+                double ox = baseX + stepX * x;
+                double oy = baseY + stepY * x;
+                int dx = even(ox);
+                int dyy = even(oy);
+                int end = Math.min(width, Math.min(runEnd(x, ox - dx, stepX), runEnd(x, oy - dyy, stepY)));
+                int sy = y + dyy;
+                if (sy >= 0 && sy < height) {
+                    int from = Math.max(x, -dx);
+                    int to = Math.min(end, width - dx);
+                    if (from < to) {
+                        FrameLoops.accumulateRun(samples, dark, skipBits, mean, count,
+                            row + from, row + to, sy * width + dx + from);
                     }
                 }
+                x = end;
             }
         }
+    }
+
+    private static int even(double offset) {
+        return ((int) Math.floor(offset * 0.5 + 0.5)) << 1;
+    }
+
+    /** First column where the rounding error leaves [-1, 1). */
+    private static int runEnd(int x, double error, double step) {
+        double room;
+        if (step > 0) room = (1.0 - error) / step;
+        else if (step < 0) room = (-1.0 - error) / step;
+        else return Integer.MAX_VALUE;
+        if (room > 1e8) return Integer.MAX_VALUE;
+        int n = (int) Math.ceil(room);
+        return x + Math.max(1, n);
     }
 }

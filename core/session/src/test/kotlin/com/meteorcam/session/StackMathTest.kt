@@ -363,13 +363,12 @@ class StackMathTest {
             val angle = Math.toRadians(step * 0.28 / 160.0).toFloat()
             assertTrue(stack.add(frame(angle, step * 0.04f, step * 0.025f), dark = null, align = true).integrated)
         }
-        stack.bakeToFirstFrame()
         val star = 70 * width + 80
         val trail = 78 * width + 90
         assertTrue("integrated ${stack.integrated}", stack.integrated >= 150)
         assertTrue("edge star ${stack.mean[star]}", stack.mean[star] > 50f)
         assertTrue("trail ${stack.mean[trail]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trail] + 20f)
-        assertTrue("mean rotates ${stack.rotatedFrames} of ${stack.integrated}", stack.rotatedFrames in 1 until stack.integrated / 2)
+        assertTrue("resampled ${stack.rotatedFrames} of ${stack.integrated}", stack.rotatedFrames > stack.integrated / 2)
         assertEquals(Math.toRadians(0.28).toFloat(), stack.skyTurnRadians, Math.toRadians(0.08).toFloat())
     }
 

@@ -415,11 +415,12 @@ class CameraEngine(
                     exposureSeconds <= 4.0 -> 3
                     else -> 2
                 },
+                width = outWidth / 2,
             )
             val gradeWorkspace = if (videoEncoder == null) {
                 null
             } else {
-                com.meteorcam.camera.stack.TimelapseWorkspace(outWidth / 2, outHeight / 2)
+                com.meteorcam.camera.stack.TimelapseWorkspace(outWidth / 2, outHeight / 2).also { it.temporal = gradeTemporal }
             }
             val makeTimelapseFrame: ((ShortArray) -> com.meteorcam.camera.stack.GradedFrame?)? = if (videoEncoder == null) {
                 null
@@ -467,7 +468,6 @@ class CameraEngine(
                 stacking = useStack,
                 dark = darkSamples != null,
                 timelapse = makeTimelapseFrame != null,
-                rotate = useStack && plan.applySkyTurn,
             )
             val queueFrames = safeBufferFrames(
                 plan.processBufferFrames,
@@ -934,7 +934,9 @@ class CameraEngine(
         camera: CameraCapability,
     ): List<String> {
         val finishStarted = System.nanoTime()
+        val temporal = worker.temporal
         val stack = worker.finish()
+        val streakNote = temporal?.streakNote()
         Log.i(TAG, "stack finish ${(System.nanoTime() - finishStarted) / 1_000_000} ms")
         val overflows = frames.count { it.success && !it.queuedForStack }
         if (!worker.integrating) {
@@ -945,6 +947,7 @@ class CameraEngine(
             if (worker.timelapseDropped > 0) {
                 notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
             }
+            streakNote?.let { notes += it }
             return notes
         }
         val notes = mutableListOf(
@@ -961,6 +964,7 @@ class CameraEngine(
         if (worker.timelapseDropped > 0) {
             notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
         }
+        streakNote?.let { notes += it }
         notes += "Star lock broke ${stack.motionEvents} times. Those frames stayed in the timelapse."
         if (stack.integrated == 0) {
             notes += "No stack file was written."

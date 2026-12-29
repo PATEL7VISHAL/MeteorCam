@@ -11,7 +11,6 @@ import com.meteorcam.session.analysis.PHONE_THROUGHPUT_SCHEMA
 import com.meteorcam.session.analysis.PathStages
 import com.meteorcam.session.analysis.framePeriodNs
 import com.meteorcam.session.analysis.longShutterPeriodNs
-import com.meteorcam.session.analysis.meanRotateIntervalNs
 import com.meteorcam.session.analysis.shutterFloorNs
 import com.meteorcam.session.analysis.stackPeriodNs
 import com.meteorcam.session.analysis.videoPeriodNs
@@ -24,8 +23,6 @@ import com.meteorcam.session.stack.RunningStack
 import com.meteorcam.session.stack.Star
 import com.meteorcam.session.stack.TemporalMean
 import com.meteorcam.session.stack.benchmarkField
-import com.meteorcam.session.stack.captureReservedBytes
-import com.meteorcam.session.stack.safeBufferFrames
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -94,23 +91,14 @@ object PhoneProbe {
                 rig.stop()
             }
             onStatus("Timing the sky turn…")
-            val rotateNs: Long
             val resampleNs: Long
             try {
-                rotateNs = stack.measureMeanRotateNs()
                 resampleNs = stack.measureFrameResampleNs(field, dark)
             } finally {
                 stack.releaseWorkingBuffers()
                 stack.releaseMean()
             }
 
-            val every = meanRotateIntervalNs(width, height)
-            val queue = safeBufferFrames(
-                3,
-                pixels * 2L,
-                captureReservedBytes(width, height, stacking = true, dark = true, timelapse = true),
-                Runtime.getRuntime().maxMemory(),
-            )
             // Only the star finder differs between the paths. The other stages run the same code,
             // so both paths share one estimate of them. The light path keeps its own figure when
             // that is higher, because its stages start closer together and share the processor.
@@ -120,14 +108,14 @@ object PhoneProbe {
             val safeStages = PathStages(
                 own.detectNs, maxOf(shared.addNs, own.addNs), maxOf(shared.gradeNs, own.gradeNs), maxOf(shared.encodeNs, own.encodeNs),
             )
-            val fullNs = framePeriodNs(fullStages, rotateNs, every).coerceAtLeast(1L)
-            val safeNs = framePeriodNs(safeStages, rotateNs, every).coerceAtLeast(1L)
+            val fullNs = framePeriodNs(fullStages).coerceAtLeast(1L)
+            val safeNs = framePeriodNs(safeStages).coerceAtLeast(1L)
             val longNs = longShutterPeriodNs(fullStages, resampleNs)
             // The per-frame resample from 1 s up costs both paths the same, so it informs the
             // pace warning and stays out of the choice between them.
-            val fullMin = shutterFloorNs(fullStages, rotateNs, every, queue)
+            val fullMin = shutterFloorNs(fullStages)
             // The light path does a subset of the same work, so it is never held to a higher floor.
-            val safeMin = minOf(shutterFloorNs(safeStages, rotateNs, every, queue), fullMin)
+            val safeMin = minOf(shutterFloorNs(safeStages), fullMin)
 
             val notes = mutableListOf(
                 "Processing was timed on a synthetic ${width}×$height night sky. Star find, stack, grade, and " +
@@ -149,9 +137,6 @@ object PhoneProbe {
             notes += "Star find ${ms(fullStages.detectNs)} ms full, ${ms(safeStages.detectNs)} ms light. " +
                 "Stack ${ms(shared.addNs)} ms. Grade ${ms(shared.gradeNs)} ms full, ${ms(safeStages.gradeNs)} ms light. " +
                 "Encode ${ms(shared.encodeNs)} ms."
-            if (rotateNs > 0L) {
-                notes += "Under 1 s the mean is rotated about every ${every / 1_000_000_000L} s, and one rotate took ${ms(rotateNs)} ms."
-            }
             if (longNs > 0L) {
                 notes += "From 1 s up every frame is resampled, and a frame takes about ${ms(longNs)} ms."
             }
@@ -161,7 +146,7 @@ object PhoneProbe {
             android.util.Log.i(
                 "MeteorCam",
                 "benchmark ready in ${ms(System.nanoTime() - began)} ms full=${ms(fullNs)} safe=${ms(safeNs)} " +
-                    "minFull=${ms(fullMin)} minSafe=${ms(safeMin)} rotate=${ms(rotateNs)} resample=${ms(resampleNs)} " +
+                    "minFull=${ms(fullMin)} minSafe=${ms(safeMin)} resample=${ms(resampleNs)} " +
                     "full ${timed.brief()} | light ${light.brief()}",
             )
             ProbeOutcome.Measured(
@@ -172,7 +157,7 @@ object PhoneProbe {
                     rawWidth = width,
                     rawHeight = height,
                     stackFrameNs = fullStages.addNs,
-                    alignFrameNs = if (timed.locked) stackPeriodNs(fullStages, rotateNs, every) else 0L,
+                    alignFrameNs = if (timed.locked) stackPeriodNs(fullStages) else 0L,
                     timelapseFrameNs = videoPeriodNs(fullStages),
                     encodeIncluded = rig.encodeIncluded,
                     minFrameDurationNs = raw.minFrameDurationNs,
@@ -184,7 +169,6 @@ object PhoneProbe {
                     minFullShutterNs = fullMin,
                     minSafeShutterNs = safeMin,
                     longFrameNs = longNs,
-                    meanRotateNs = rotateNs,
                     fullDetectNs = fullStages.detectNs,
                     safeDetectNs = safeStages.detectNs,
                     gradeNs = fullStages.gradeNs,
@@ -240,7 +224,7 @@ object PhoneProbe {
         private val encoder = TimelapseEncoder(file)
         private val workspace = TimelapseWorkspace(width / 2, height / 2)
         private val smoothing = AstroSmoothing()
-        private val temporal = TemporalMean(6)
+        private val temporal = TemporalMean(6, width / 2)
         private val detect = Samples()
         private var anchor: List<Star> = emptyList()
         private var index = 0
@@ -361,8 +345,8 @@ object PhoneProbe {
             if (index == 0) return stars
             val cx = width / 2f
             val cy = height / 2f
-            // Stays under one pixel at the corner. The rotate itself is timed on its own.
-            val angle = (0.6f / hypot(cx, cy)) * minOf(index, 12) / 12f
+            // Past one pixel at the corner, so every timed frame pays for the sky-turn placement.
+            val angle = (minOf(index, 3) * 0.8f + 0.05f * index) / hypot(cx, cy)
             val c = cos(angle)
             val s = sin(angle)
             return stars.map {

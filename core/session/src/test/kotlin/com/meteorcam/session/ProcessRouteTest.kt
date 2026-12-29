@@ -2,7 +2,6 @@ package com.meteorcam.session
 
 import com.meteorcam.session.analysis.PathStages
 import com.meteorcam.session.analysis.framePeriodNs
-import com.meteorcam.session.analysis.meanRotateIntervalNs
 import com.meteorcam.session.analysis.resolveProcessRoute
 import com.meteorcam.session.analysis.shutterFloorNs
 import com.meteorcam.session.model.PhoneThroughput
@@ -92,21 +91,10 @@ class ProcessRouteTest {
     }
 
     @Test
-    fun aRareMeanRotateIsSpreadAcrossFrames() {
+    fun theShutterFloorKeepsHeadroom() {
         val ms = 1_000_000L
-        val stages = PathStages(detectNs = 200 * ms, addNs = 120 * ms, gradeNs = 300 * ms, encodeNs = 100 * ms)
-        val every = meanRotateIntervalNs(4032, 3024)
-        assertTrue(every in 5_000 * ms..15_000 * ms)
-        val floor = shutterFloorNs(stages, rotateNs = 900 * ms, rotateEveryNs = every)
-        assertTrue("floor ${floor / ms}", floor in 340 * ms..400 * ms)
-    }
-
-    @Test
-    fun aVeryLongMeanRotateMustFitInTheQueue() {
-        val ms = 1_000_000L
-        val stages = PathStages(detectNs = 100 * ms, addNs = 100 * ms, gradeNs = 100 * ms, encodeNs = 50 * ms)
-        val floor = shutterFloorNs(stages, rotateNs = 3_100 * ms, rotateEveryNs = 60_000 * ms, queueFrames = 3)
-        assertEquals(1_000 * ms, floor)
+        val stages = PathStages(detectNs = 100 * ms, addNs = 100 * ms, gradeNs = 200 * ms, encodeNs = 50 * ms)
+        assertTrue(shutterFloorNs(stages) in 229 * ms..230 * ms)
     }
 
     @Test

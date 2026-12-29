@@ -17,27 +17,32 @@ public final class FrameLoops {
         for (int y = fromY; y < toY; y++) {
             int sourceY = y + dy;
             if (sourceY < 0 || sourceY >= height) continue;
-            int destination = y * width + xStart;
-            int source = sourceY * width + dx + xStart;
-            int end = y * width + xEnd;
-            if (dark == null) {
-                for (; destination < end; destination++, source++) {
-                    int next = (count[destination] & 0xFFFF) + 1;
-                    if (next > 65535) next = 65535;
-                    count[destination] = (short) next;
-                    float previous = mean[destination];
-                    mean[destination] = previous + ((samples[source] & 0xFFFF) - previous) / next;
-                }
-            } else {
-                for (; destination < end; destination++, source++) {
-                    if (skipBits != null && ((skipBits[source >>> 6] >>> (source & 63)) & 1L) != 0L) continue;
-                    float value = (samples[source] & 0xFFFF) - (dark[source] & 0xFFFF) * 0.0625f;
-                    int next = (count[destination] & 0xFFFF) + 1;
-                    if (next > 65535) next = 65535;
-                    count[destination] = (short) next;
-                    float previous = mean[destination];
-                    mean[destination] = previous + (value - previous) / next;
-                }
+            accumulateRun(samples, dark, skipBits, mean, count,
+                y * width + xStart, y * width + xEnd, sourceY * width + dx + xStart);
+        }
+    }
+
+    static void accumulateRun(
+        short[] samples, short[] dark, long[] skipBits, float[] mean, short[] count,
+        int destination, int end, int source
+    ) {
+        if (dark == null) {
+            for (; destination < end; destination++, source++) {
+                int next = (count[destination] & 0xFFFF) + 1;
+                if (next > 65535) next = 65535;
+                count[destination] = (short) next;
+                float previous = mean[destination];
+                mean[destination] = previous + ((samples[source] & 0xFFFF) - previous) / next;
+            }
+        } else {
+            for (; destination < end; destination++, source++) {
+                if (skipBits != null && ((skipBits[source >>> 6] >>> (source & 63)) & 1L) != 0L) continue;
+                float value = (samples[source] & 0xFFFF) - (dark[source] & 0xFFFF) * 0.0625f;
+                int next = (count[destination] & 0xFFFF) + 1;
+                if (next > 65535) next = 65535;
+                count[destination] = (short) next;
+                float previous = mean[destination];
+                mean[destination] = previous + (value - previous) / next;
             }
         }
     }

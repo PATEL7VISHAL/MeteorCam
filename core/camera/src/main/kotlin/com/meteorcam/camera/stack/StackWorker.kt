@@ -69,6 +69,7 @@ internal class StackWorker(
         private set
     val gradeFailures: Int get() = timelapse?.failedFrames ?: 0
     val timelapseDropped: Int get() = timelapse?.droppedFrames ?: 0
+    val temporal: com.meteorcam.session.stack.TemporalMean? get() = workspace?.temporal
 
     fun start() {
         if (started.compareAndSet(false, true)) {
@@ -169,9 +170,8 @@ internal class StackWorker(
         synchronized(detectJobs) { detectJobs.clear() }
         clearSamplePool()
         workspace?.release()
-        // Drop the video planes first. The final sky-turn bake and the still preview need that heap.
+        // Drop the video planes first. The still preview needs that heap.
         workspace = null
-        stack?.bakeToFirstFrame()
         stack?.releaseWorkingBuffers()
         dark = null
         return stack ?: RunningStack(0, 0)
@@ -415,6 +415,7 @@ internal class TimelapseWorkspace(
     val binWidth: Int,
     val binHeight: Int,
     gpu: Boolean = true,
+    // Must cover every frame [TimelapsePipeline] can hold: encoding, queued, and being graded.
     pixelSlots: Int = 3,
 ) {
     val red = FloatArray(binWidth * binHeight)
@@ -424,6 +425,7 @@ internal class TimelapseWorkspace(
     val gpu = if (gpu) GpuCrispGrade(binWidth, binHeight) else null
     private val pixelRing = Array(pixelSlots.coerceAtLeast(0)) { IntArray(binWidth * binHeight) }
     private var pixelSlot = 0
+    var temporal: com.meteorcam.session.stack.TemporalMean? = null
 
     fun nextPixels(): IntArray {
         if (pixelRing.isEmpty()) return IntArray(binWidth * binHeight)
@@ -434,6 +436,7 @@ internal class TimelapseWorkspace(
 
     fun release() {
         gpu?.release()
+        temporal?.release()
     }
 }
 

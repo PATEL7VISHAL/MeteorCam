@@ -52,17 +52,9 @@ fun safeBufferFrames(requested: Int, rawBytes: Long, reservedBytes: Long, heapBy
     return wanted.coerceAtMost(fit.coerceAtLeast(1))
 }
 
-/** Scratch used while a short-shutter stack rotates the mean: strips plus the halo of original rows. */
-fun meanRotateScratchBytes(width: Int): Long {
-    if (width <= 0) return 0L
-    val strip = width.toLong() * 64L * 6L * 6L
-    val halo = width.toLong() * 32L * 6L
-    return strip + halo
-}
-
 /**
- * Bytes that stay alive for a capture: the stack, the packed dark, the hot mask, the sky-turn
- * scratch, and the video buffers. The free heap slice is counted separately, so this total does
+ * Bytes that stay alive for a capture: the stack, the packed dark, the hot mask,
+ * and the video buffers. The free heap slice is counted separately, so this total does
  * not reserve that slice a second time. Width and height are the RAW size used for the stack.
  */
 fun captureReservedBytes(
@@ -71,7 +63,6 @@ fun captureReservedBytes(
     stacking: Boolean,
     dark: Boolean,
     timelapse: Boolean,
-    rotate: Boolean = stacking,
 ): Long {
     if (width <= 0 || height <= 0) return 0L
     val pixels = width.toLong() * height.toLong()
@@ -83,7 +74,6 @@ fun captureReservedBytes(
         val bins = (width / 4).toLong() * (height / 4).toLong()
         // Stack bins and the detection worker's own copy.
         reserved += bins * 16L
-        if (rotate) reserved += meanRotateScratchBytes(width)
     }
     if (timelapse) {
         val binPixels = pixels / 4L
@@ -231,8 +221,8 @@ data class AddResult(
  * shift leaves outside the frame keep their previous count.
  */
 /**
- * Every aligned stack measures the sky turn. A short shutter rotates the mean when a corner
- * would move, then stays on the fast shift. A long shutter resamples each later frame.
+ * Every aligned stack measures the sky turn and resamples each later frame into the first
+ * frame's orientation.
  */
 fun applyFieldRotation(exposureNs: Long? = null): Boolean {
     return true
@@ -252,12 +242,6 @@ class RunningStack(
     private val nearestTurn: Boolean = false,
     private val refineStars: Boolean = true,
 ) {
-    private companion object {
-        const val MEAN_STRIP = 64
-        const val MEAN_BATCH = 6
-        const val MEAN_HALO = 32
-    }
-
     var mean = FloatArray(width * height)
         private set
     // One unsigned 16-bit count per pixel. A 0.5 s run would need more than 9 hours to fill it.
@@ -278,12 +262,10 @@ class RunningStack(
     private var lastStepAngle = 0f
     /** Sky turn already applied by a full resample. Later frames stay on the fast shift until the turn grows again. */
     private var bakedAngle = 0f
-    /** Orientation currently stored in [mean]. Short-shutter stacks rotate the mean onto the sky, then shift. */
-    private var meanAngle = 0f
-    private var meanStrips: Array<FloatArray> = emptyArray()
-    private var countStrips: Array<ShortArray> = emptyArray()
-    private var haloMean = FloatArray(0)
-    private var haloCount = ShortArray(0)
+    private val turnSmoother = SkyTurnSmoother()
+    private val cornerRadius = hypot(width / 2f, height / 2f).coerceAtLeast(1f)
+    /** Frames offered since the first lock, including skipped ones. */
+    private var turnClock = 0
     private var haveStep = false
     private var anchored = false
     /** Total shift of the frame that currently owns [referenceStars]. */
@@ -304,8 +286,8 @@ class RunningStack(
         private set
     /** Sky turn applied to the stack, in radians. */
     val skyTurnRadians: Float
-        get() = lastAngle
-    /** Frames placed with a sky-turn resample, or times the short-shutter mean was rotated onto the sky. */
+        get() = if (nearestTurn && turnSmoother.ready) turnSmoother.predict(turnClock) / cornerRadius else lastAngle
+    /** Frames placed with a sky-turn resample. */
     var rotatedFrames: Int = 0
         private set
     private var hotFor: ShortArray? = null
@@ -349,10 +331,6 @@ class RunningStack(
     /** Drops buffers the finished mean no longer needs, so the preview can be graded inside the heap. */
     fun releaseWorkingBuffers() {
         count = ShortArray(0)
-        meanStrips = emptyArray()
-        countStrips = emptyArray()
-        haloMean = FloatArray(0)
-        haloCount = ShortArray(0)
         hot = null
         hotFor = null
         starBins = null
@@ -366,38 +344,8 @@ class RunningStack(
         rowPool.shutdownNow()
     }
 
-    /**
-     * Puts [mean] back in the first frame's orientation. Call once after the last frame, before
-     * the preview is graded. A short-shutter run rotates the mean onto the sky during capture so
-     * later frames can stay on the fast shift.
-     */
-    fun bakeToFirstFrame() {
-        if (meanAngle == 0f || mean.isEmpty()) return
-        if (reorientMeanFull(-meanAngle)) {
-            meanAngle = 0f
-            return
-        }
-        val radius = hypot(width / 2f, height / 2f).coerceAtLeast(1f)
-        val step = 1f / radius
-        while (kotlin.math.abs(meanAngle) * radius >= 1f) {
-            val delta = if (meanAngle > 0f) -step else step
-            reorientMean(delta, countAsResample = false)
-        }
-        if (meanAngle != 0f) reorientMean(-meanAngle, countAsResample = false)
-    }
-
     /** True once a star lock has been taken. */
     val hasStarLock: Boolean get() = anchored
-
-    /** Times one mean rotate on the current stack. Used by the phone benchmark. */
-    fun measureMeanRotateNs(): Long {
-        if (!nearestTurn || mean.isEmpty() || integrated == 0) return 0L
-        val start = System.nanoTime()
-        reorientMean(0.001f, countAsResample = false)
-        val elapsed = System.nanoTime() - start
-        meanAngle = 0f
-        return elapsed
-    }
 
     /** Times the per-frame resample that shutters of 1 s and longer use. Used by the phone benchmark. */
     fun measureFrameResampleNs(samples: ShortArray, dark: ShortArray?): Long {
@@ -461,31 +409,10 @@ class RunningStack(
         if (width >= 64 && height >= 64 && applyRotation) {
             // A short strip is enough for the runtime to compile the resample. A full first pass
             // stayed interpreted for about a minute and dropped the rest of the run.
-            if (nearestTurn) {
-                prepareMeanScratch()
-                val rows = minOf(MEAN_STRIP, height)
-                MeanReorient.copyNearestStrip(
-                    mean,
-                    count,
-                    meanStrips[0],
-                    countStrips[0],
-                    width,
-                    height,
-                    0,
-                    rows,
-                    0.002f,
-                    0,
-                    haloMean,
-                    haloCount,
-                    0,
-                    0,
-                )
-            } else {
-                val scratch = ShortArray(width * height)
-                accumulateRotated(scratch, dark?.takeIf { it.size == width * height }, 0f, 0f, 0.002f, rowCount = 96)
-                mean.fill(0f)
-                count.fill(0)
-            }
+            val scratch = ShortArray(width * height)
+            accumulateRotated(scratch, dark?.takeIf { it.size == width * height }, 0f, 0f, 0.002f, rowCount = 96)
+            mean.fill(0f)
+            count.fill(0)
         }
     }
 
@@ -564,11 +491,13 @@ class RunningStack(
                 integrated = 0
                 pendingUnaligned = 0
                 rotatedFrames = 0
-                meanAngle = 0f
             }
             referenceStars = stars
             anchorStars = stars
             anchored = true
+            turnSmoother.reset()
+            turnClock = 0
+            turnSmoother.add(0, 0f)
             keptUnaligned = 0
             referenceShiftX = 0f
             referenceShiftY = 0f
@@ -579,6 +508,7 @@ class RunningStack(
             return AddResult(true, 0, 0, null)
         }
         val reference = referenceStars ?: return AddResult(false, 0, 0, "The stack has no reference stars.")
+        turnClock += 1
         // Keep the same reference until the sky has moved far enough to measure. A 0.5 s step is
         // often a fraction of a pixel, and matching every frame against the previous one drops that drift.
         val step = translation(reference, stars, MAX_ALIGNMENT_SHIFT_PX, 0, 0, 160)
@@ -598,7 +528,11 @@ class RunningStack(
             // A meteor or a brief miss should follow the sky, not freeze on the last lock.
             val predictedX = lastShiftX + if (haveStep) lastStepX * keptUnaligned else 0f
             val predictedY = lastShiftY + if (haveStep) lastStepY * keptUnaligned else 0f
-            val predictedAngle = if (applyRotation) lastAngle + if (haveStep) lastStepAngle * keptUnaligned else 0f else 0f
+            val predictedAngle = when {
+                !applyRotation -> 0f
+                nearestTurn && turnSmoother.ready -> turnSmoother.predict(turnClock) / cornerRadius
+                else -> lastAngle + if (haveStep) lastStepAngle * keptUnaligned else 0f
+            }
             val appliedX = kotlin.math.round(predictedX).toInt()
             val appliedY = kotlin.math.round(predictedY).toInt()
             accumulateAligned(samples, dark, predictedX, predictedY, predictedAngle)
@@ -646,7 +580,13 @@ class RunningStack(
         }
         val appliedX = kotlin.math.round(totalX).toInt()
         val appliedY = kotlin.math.round(totalY).toInt()
-        accumulateAligned(samples, dark, totalX, totalY, totalAngle)
+        // Matching keeps the raw measurement. Only the placement of this frame uses the steadied turn.
+        val placedAngle = if (applyRotation && nearestTurn) {
+            turnSmoother.add(turnClock, totalAngle * cornerRadius) / cornerRadius
+        } else {
+            totalAngle
+        }
+        accumulateAligned(samples, dark, totalX, totalY, placedAngle)
         framesOnReference += 1
         val span = framesOnReference.coerceAtLeast(1).toFloat()
         lastStepX = matched.first / span
@@ -720,23 +660,14 @@ class RunningStack(
 
     /**
      * A whole-pixel shift is enough while the turn would move a corner by less than a pixel.
-     * After that a long shutter resamples every later frame into the first orientation, because
-     * the interval can pay for it. A short shutter rotates the mean onto the current sky instead,
-     * then keeps using the fast shift until the residual turn grows another pixel. Shifting
-     * incoming frames without moving the mean draws a trail.
+     * After that every later frame is resampled once into the first orientation. Turning the
+     * mean itself in small steps lost most of that turn, because a step under one pixel snaps
+     * back to the same Bayer sample.
      */
     private fun accumulateAligned(samples: ShortArray, dark: ShortArray?, shiftX: Float, shiftY: Float, angle: Float) {
         val radius = hypot(width / 2f, height / 2f)
         val shiftXi = kotlin.math.round(shiftX).toInt()
         val shiftYi = kotlin.math.round(shiftY).toInt()
-        if (nearestTurn) {
-            val residual = angle - meanAngle
-            if (abs(residual) * radius >= 1.0f) {
-                reorientMean(residual, countAsResample = true)
-            }
-            accumulate(samples, dark, shiftXi, shiftYi)
-            return
-        }
         if (abs(angle) * radius < 1.0f) {
             accumulate(samples, dark, shiftXi, shiftYi)
             return
@@ -744,105 +675,6 @@ class RunningStack(
         accumulateRotated(samples, dark, shiftX, shiftY, angle)
         bakedAngle = angle
         rotatedFrames += 1
-    }
-
-    private fun prepareMeanScratch() {
-        val strip = width * MEAN_STRIP
-        if (meanStrips.size != MEAN_BATCH || meanStrips[0].size != strip) {
-            meanStrips = Array(MEAN_BATCH) { FloatArray(strip) }
-            countStrips = Array(MEAN_BATCH) { ShortArray(strip) }
-        }
-        val halo = width * MEAN_HALO
-        if (haloMean.size != halo) {
-            haloMean = FloatArray(halo)
-            haloCount = ShortArray(halo)
-        }
-        meanStrips[0][0] = 0f
-    }
-
-    private fun reorientMeanFull(delta: Float): Boolean {
-        if (delta == 0f || mean.isEmpty()) return true
-        return try {
-            val dstMean = FloatArray(mean.size)
-            val dstCount = ShortArray(count.size)
-            parallelStackRows(height) { from, to ->
-                MeanReorient.copyNearestFull(
-                    mean,
-                    count,
-                    dstMean,
-                    dstCount,
-                    width,
-                    height,
-                    from,
-                    to,
-                    -delta,
-                )
-            }
-            mean = dstMean
-            count = dstCount
-            true
-        } catch (_: OutOfMemoryError) {
-            System.gc()
-            false
-        }
-    }
-
-    private fun reorientMean(delta: Float, countAsResample: Boolean) {
-        if (delta == 0f || mean.isEmpty()) return
-        prepareMeanScratch()
-        val angle = -delta
-        var batchStart = 0
-        var haloFrom = 0
-        var haloRows = 0
-        while (batchStart < height) {
-            val batchEnd = minOf(height, batchStart + MEAN_STRIP * MEAN_BATCH)
-            val strips = (batchEnd - batchStart + MEAN_STRIP - 1) / MEAN_STRIP
-            val tasks = ArrayList<java.util.concurrent.Future<*>>(strips)
-            for (strip in 0 until strips) {
-                val from = batchStart + strip * MEAN_STRIP
-                val to = minOf(batchEnd, from + MEAN_STRIP)
-                val destMean = meanStrips[strip]
-                val destCount = countStrips[strip]
-                val savedHaloFrom = haloFrom
-                val savedHaloRows = haloRows
-                tasks += rowPool.submit {
-                    MeanReorient.copyNearestStrip(
-                        mean,
-                        count,
-                        destMean,
-                        destCount,
-                        width,
-                        height,
-                        from,
-                        to,
-                        angle,
-                        batchStart,
-                        haloMean,
-                        haloCount,
-                        savedHaloFrom,
-                        savedHaloRows,
-                    )
-                }
-            }
-            for (task in tasks) task.get()
-            val nextHaloFrom = max(0, batchEnd - MEAN_HALO)
-            val nextHaloRows = batchEnd - nextHaloFrom
-            if (nextHaloRows > 0) {
-                System.arraycopy(mean, nextHaloFrom * width, haloMean, 0, nextHaloRows * width)
-                System.arraycopy(count, nextHaloFrom * width, haloCount, 0, nextHaloRows * width)
-            }
-            for (strip in 0 until strips) {
-                val from = batchStart + strip * MEAN_STRIP
-                val rows = minOf(batchEnd, from + MEAN_STRIP) - from
-                System.arraycopy(meanStrips[strip], 0, mean, from * width, rows * width)
-                System.arraycopy(countStrips[strip], 0, count, from * width, rows * width)
-            }
-            haloFrom = nextHaloFrom
-            haloRows = nextHaloRows
-            batchStart = batchEnd
-        }
-        meanAngle += delta
-        if (countAsResample) rotatedFrames += 1
     }
 
     /** Rows are independent, so they are split across threads. Each pixel is written by exactly one row. */
@@ -909,7 +741,7 @@ class RunningStack(
 
     /**
      * Nearest same-colour sample. One load per pixel keeps a 0.5 s run inside the frame interval.
-     * Averaging hundreds of frames absorbs the half-pixel jump.
+     * Averaging hundreds of frames absorbs the rounding.
      */
     private fun accumulateNearest(
         samples: ShortArray,
@@ -948,66 +780,9 @@ class RunningStack(
         angle: Float,
         rowCount: Int,
     ) {
-        val skip = if (dark != null) hotPixels(dark) else null
-        val cx = (width - 1) * 0.5f
-        val cy = (height - 1) * 0.5f
-        val cosA = cos(angle)
-        val sinA = sin(angle)
-        val maxX = width - 3
-        val maxY = height - 3
+        val skipBits = if (dark != null) hotPixels(dark).bits else null
         parallelStackRows(rowCount) { from, to ->
-            for (y in from until to) {
-                val dy = y - cy
-                val destinationRow = y * width
-                val yParity = y and 1
-                var sourceX = cosA * (0f - cx) - sinA * dy + cx + shiftX
-                var sourceY = sinA * (0f - cx) + cosA * dy + cy + shiftY
-                for (x in 0 until width) {
-                    val sampleX = sourceX
-                    val sampleY = sourceY
-                    sourceX += cosA
-                    sourceY += sinA
-                    var x0 = kotlin.math.floor(sampleX).toInt()
-                    if ((x0 and 1) != (x and 1)) x0 -= 1
-                    if (sampleX >= x0 + 2) x0 += 2
-                    var y0 = kotlin.math.floor(sampleY).toInt()
-                    if ((y0 and 1) != yParity) y0 -= 1
-                    if (sampleY >= y0 + 2) y0 += 2
-                    if (x0 < 0 || y0 < 0 || x0 > maxX || y0 > maxY) continue
-                    var tx = (sampleX - x0) * 0.5f
-                    var ty = (sampleY - y0) * 0.5f
-                    if (tx < 0f) tx = 0f else if (tx > 1f) tx = 1f
-                    if (ty < 0f) ty = 0f else if (ty > 1f) ty = 1f
-                    val i00 = y0 * width + x0
-                    val i10 = i00 + 2
-                    val i01 = i00 + 2 * width
-                    val i11 = i01 + 2
-                    if (skip != null && (skip[i00] || skip[i10] || skip[i01] || skip[i11])) continue
-                    val v00: Float
-                    val v10: Float
-                    val v01: Float
-                    val v11: Float
-                    if (dark == null) {
-                        v00 = (samples[i00].toInt() and 0xFFFF).toFloat()
-                        v10 = (samples[i10].toInt() and 0xFFFF).toFloat()
-                        v01 = (samples[i01].toInt() and 0xFFFF).toFloat()
-                        v11 = (samples[i11].toInt() and 0xFFFF).toFloat()
-                    } else {
-                        v00 = (samples[i00].toInt() and 0xFFFF) - (dark[i00].toInt() and 0xFFFF) * 0.0625f
-                        v10 = (samples[i10].toInt() and 0xFFFF) - (dark[i10].toInt() and 0xFFFF) * 0.0625f
-                        v01 = (samples[i01].toInt() and 0xFFFF) - (dark[i01].toInt() and 0xFFFF) * 0.0625f
-                        v11 = (samples[i11].toInt() and 0xFFFF) - (dark[i11].toInt() and 0xFFFF) * 0.0625f
-                    }
-                    val invTx = 1f - tx
-                    val top = v00 * invTx + v10 * tx
-                    val bottom = v01 * invTx + v11 * tx
-                    val destination = destinationRow + x
-                    val value = top * (1f - ty) + bottom * ty
-                    val next = bump(destination)
-                    val previous = mean[destination]
-                    mean[destination] = previous + (value - previous) / next.toFloat()
-                }
-            }
+            BilinearAccumulate.add(samples, dark, skipBits, mean, count, width, height, from, to, shiftX, shiftY, angle)
         }
     }
 

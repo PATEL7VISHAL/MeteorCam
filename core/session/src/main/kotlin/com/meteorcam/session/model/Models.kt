@@ -548,8 +548,6 @@ data class PhoneThroughput(
     val minSafeShutterNs: Long = 0,
     /** Full-path frame period from 1 s up, where every frame is resampled. */
     val longFrameNs: Long = 0,
-    /** One rotate of the mean on a shutter under 1 s. */
-    val meanRotateNs: Long = 0,
     val fullDetectNs: Long = 0,
     val safeDetectNs: Long = 0,
     val gradeNs: Long = 0,

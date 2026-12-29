@@ -270,39 +270,15 @@ internal class TimelapseEncoder(
         }
         // Rows write distinct bytes (chroma only from even rows), so they can run on separate threads.
         // Fine-tune keeps this pass on one thread so it does not share the cleaner's row pool.
+        val yPixel = yPlane.pixelStride
+        val uPixel = uPlane.pixelStride
+        val vStride = vPlane?.rowStride ?: 0
+        val vPixel = vPlane?.pixelStride ?: 0
         val writeRows = { fromRow: Int, toRow: Int ->
-            for (y in fromRow until toRow) {
-                val yRow = y * yStride
-                val chromaRow = (y / 2) * uStride
-                for (x in 0 until width) {
-                    val pixel = sampleUpright(src, srcWidth, srcHeight, turn, x, y, width, height)
-                    val r = pixel shr 16 and 0xFF
-                    val g = pixel shr 8 and 0xFF
-                    val b = pixel and 0xFF
-                    val yIndex = yRow + x * yPlane.pixelStride
-                    if (yIndex in yBytes.indices) {
-                        yBytes[yIndex] = (((47 * r + 157 * g + 16 * b + 128) shr 8) + 16).toByte()
-                    }
-                    if (y % 2 == 0 && x % 2 == 0) {
-                        val p01 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y, width, height)
-                        val p10 = sampleUpright(src, srcWidth, srcHeight, turn, x, y + 1, width, height)
-                        val p11 = sampleUpright(src, srcWidth, srcHeight, turn, x + 1, y + 1, width, height)
-                        val u = (chromaU(r, g, b) + chromaU(p01) + chromaU(p10) + chromaU(p11) + 2) / 4
-                        val v = (chromaV(r, g, b) + chromaV(p01) + chromaV(p10) + chromaV(p11) + 2) / 4
-                        val chromaX = x / 2
-                        if (interleaved) {
-                            val index = chromaRow + chromaX * uPlane.pixelStride
-                            if (index in uBytes.indices) uBytes[index] = u.toByte()
-                            if (index + 1 in uBytes.indices) uBytes[index + 1] = v.toByte()
-                        } else if (vPlane != null && vBytes != null) {
-                            val uIndex = chromaRow + chromaX * uPlane.pixelStride
-                            val vIndex = (y / 2) * vPlane.rowStride + chromaX * vPlane.pixelStride
-                            if (uIndex in uBytes.indices) uBytes[uIndex] = u.toByte()
-                            if (vIndex in vBytes.indices) vBytes[vIndex] = v.toByte()
-                        }
-                    }
-                }
-            }
+            com.meteorcam.session.stack.YuvWriter.write(
+                src, srcWidth, srcHeight, turn, width, height, fromRow, toRow,
+                yBytes, yStride, yPixel, uBytes, uStride, uPixel, vBytes, vStride, vPixel,
+            )
         }
         if (parallelYuv) {
             com.meteorcam.session.stack.parallelRows(height, writeRows)
@@ -313,51 +289,6 @@ internal class TimelapseEncoder(
         putAll(uPlane.buffer, uBytes)
         if (vBytes != null && vPlane != null) putAll(vPlane.buffer, vBytes)
         return true
-    }
-
-    private fun chromaU(pixel: Int): Int {
-        val r = pixel shr 16 and 0xFF
-        val g = pixel shr 8 and 0xFF
-        val b = pixel and 0xFF
-        return chromaU(r, g, b)
-    }
-
-    private fun chromaV(pixel: Int): Int {
-        val r = pixel shr 16 and 0xFF
-        val g = pixel shr 8 and 0xFF
-        val b = pixel and 0xFF
-        return chromaV(r, g, b)
-    }
-
-    private fun chromaU(r: Int, g: Int, b: Int): Int = ((-26 * r - 86 * g + 112 * b + 128) shr 8) + 128
-
-    private fun chromaV(r: Int, g: Int, b: Int): Int = ((112 * r - 102 * g - 10 * b + 128) shr 8) + 128
-
-    private fun sampleUpright(
-        src: IntArray,
-        srcWidth: Int,
-        srcHeight: Int,
-        turn: Int,
-        x: Int,
-        y: Int,
-        outWidth: Int,
-        outHeight: Int,
-    ): Int {
-        val uprightWidth = if (turn == 90 || turn == 270) srcHeight else srcWidth
-        val uprightHeight = if (turn == 90 || turn == 270) srcWidth else srcHeight
-        val srcX = if (outWidth == uprightWidth) x else (x.toLong() * uprightWidth / outWidth).toInt()
-        val srcY = if (outHeight == uprightHeight) y else (y.toLong() * uprightHeight / outHeight).toInt()
-        return uprightPixel(src, srcWidth, srcHeight, turn, srcX, srcY)
-    }
-
-    private fun uprightPixel(src: IntArray, srcWidth: Int, srcHeight: Int, turn: Int, x: Int, y: Int): Int {
-        val index = when (turn) {
-            90 -> (srcHeight - 1 - x) * srcWidth + y
-            180 -> (srcHeight - 1 - y) * srcWidth + (srcWidth - 1 - x)
-            270 -> x * srcWidth + (srcWidth - 1 - y)
-            else -> y * srcWidth + x
-        }
-        return if (index in src.indices) src[index] else 0
     }
 
     private fun putAll(buffer: java.nio.ByteBuffer, bytes: ByteArray) {

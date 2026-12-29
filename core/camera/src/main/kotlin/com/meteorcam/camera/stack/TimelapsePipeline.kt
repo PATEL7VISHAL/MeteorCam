@@ -20,7 +20,8 @@ internal class TimelapsePipeline(
     private var encodeFrame: ((GradedFrame) -> Unit)?,
     private var onConsumed: (ShortArray) -> Unit = {},
     rawQueue: Int = 2,
-    pixelQueue: Int = 2,
+    // One frame encoding, one waiting here, and one being graded fill the three reused pixel buffers.
+    pixelQueue: Int = 1,
     private var onGradeStart: (() -> Unit)? = null,
 ) {
     private val raw = ArrayBlockingQueue<ShortArray>(rawQueue)
