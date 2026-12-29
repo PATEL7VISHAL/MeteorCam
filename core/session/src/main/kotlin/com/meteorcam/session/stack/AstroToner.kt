@@ -3,6 +3,7 @@ package com.meteorcam.session.stack
 import java.util.stream.IntStream
 import kotlin.math.asinh
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -400,21 +401,21 @@ fun compressStarWings(
                 // Pull toward the local sky. The global sky can sit darker than this patch, and
                 // using it left a small dark ring around the star.
                 val localSky = localSkyAround(luma, width, height, x, y, sky)
-                val kept = if (!liftSkirt) {
-                    // Live 0.5 s grade: leave the brighter inner wing, and pull only the faint skirt.
-                    if (value >= 0.40f * peak) continue
+                val kept = if (value < 0.40f * peak) {
+                    // Compact wing, and the live 0.5 s path: pull only the faint skirt.
+                    // A sharp star already falls off here, so its size stays as it is.
                     val compressed = localSky + (value - localSky) * keep
                     if (compressed < localSky) localSky else compressed
+                } else if (!liftSkirt) {
+                    continue
                 } else {
-                    // Still: follow this star's own falloff. A hard cut at 40% of the peak left a
-                    // wide bright disk on a bloomed star. A smooth cloud stays, because its
-                    // neighbourhood max is only a little above the pixel.
-                    if (peak < value + max(6f * sigma, 8f)) continue
-                    if (value >= peak - max(sigma, 1f) || value <= localSky) continue
-                    val span = max(peak - localSky, 1f)
-                    val prominence = ((value - localSky) / span).coerceIn(0f, 1f)
-                    val keepNow = keep + (0.80f - keep) * prominence * prominence
-                    localSky + (value - localSky) * keepNow
+                    // Still only: a bloomed star stays bright farther out. Leave the core and the
+                    // first wing, and pull that wider skirt. A compact star never enters this path.
+                    if (!wideStarSkirt(luma, width, height, x, y, peak, radius)) continue
+                    if (distanceToPeak(luma, width, height, x, y, peak, radius) <= 1.5f) continue
+                    if (value <= localSky) continue
+                    val compressed = localSky + (value - localSky) * 0.40f
+                    if (compressed < localSky) localSky else compressed
                 }
                 val scale = if (value > 1e-3f) kept / value else 1f
                 red[i] *= scale
@@ -526,6 +527,84 @@ private fun localSkyAround(
     if (found == 0) return sky
     java.util.Arrays.sort(samples, 0, found)
     return max(sky, samples[found / 2])
+}
+
+/** Peak pixel near ([x], [y]). Ties keep the nearer peak so a neighbour star does not steal it. */
+private fun peakNear(
+    luma: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    peak: Float,
+    radius: Int,
+): Pair<Int, Int> {
+    var bestX = x
+    var bestY = y
+    var bestDist = Float.MAX_VALUE
+    val y0 = max(0, y - radius)
+    val y1 = min(height - 1, y + radius)
+    val x0 = max(0, x - radius)
+    val x1 = min(width - 1, x + radius)
+    for (yy in y0..y1) {
+        val row = yy * width
+        for (xx in x0..x1) {
+            if (luma[row + xx] < peak - 0.01f) continue
+            val dist = hypot((xx - x).toFloat(), (yy - y).toFloat())
+            if (dist < bestDist) {
+                bestDist = dist
+                bestX = xx
+                bestY = yy
+            }
+        }
+    }
+    return Pair(bestX, bestY)
+}
+
+private fun distanceToPeak(
+    luma: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    peak: Float,
+    radius: Int,
+): Float {
+    val (px, py) = peakNear(luma, width, height, x, y, peak, radius)
+    return hypot((x - px).toFloat(), (y - py).toFloat())
+}
+
+/**
+ * True when the star is still bright a few pixels out. A compact star has already fallen by then,
+ * so its size is left alone.
+ */
+private fun wideStarSkirt(
+    luma: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    peak: Float,
+    radius: Int,
+): Boolean {
+    val (px, py) = peakNear(luma, width, height, x, y, peak, radius)
+    val samples = FloatArray(32)
+    var found = 0
+    val cut = 0.40f * peak
+    for (yy in max(0, py - 4)..min(height - 1, py + 4)) {
+        val row = yy * width
+        for (xx in max(0, px - 4)..min(width - 1, px + 4)) {
+            val dist = hypot((xx - px).toFloat(), (yy - py).toFloat())
+            if (dist < 2.5f || dist > 3.5f) continue
+            if (found < samples.size) samples[found++] = luma[row + xx]
+        }
+    }
+    if (found < 4) return false
+    java.util.Arrays.sort(samples, 0, found)
+    val ring = samples[found / 2]
+    // A cloud is a smooth plateau, so its ring sits next to the peak. A bloomed star
+    // still has a bright ring, and the peak stands above that ring.
+    return ring >= cut && peak >= ring + 8f
 }
 
 /** Wider sky blur when the stack is still noisy. A long quiet stack keeps the tighter blur. */

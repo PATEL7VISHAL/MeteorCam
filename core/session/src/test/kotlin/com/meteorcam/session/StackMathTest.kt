@@ -751,10 +751,20 @@ class StackMathTest {
             blue[i] = value
         }
         put(cx, cy, 220f)
-        put(cx + 1, cy, 190f)
-        put(cx + 2, cy, 150f)
-        put(cx + 3, cy, 110f)
-        put(cx + 4, cy, 70f)
+        for (dy in -4..4) {
+            for (dx in -4..4) {
+                val dist = kotlin.math.hypot(dx.toFloat(), dy.toFloat())
+                val value = when {
+                    dist < 0.5f -> 220f
+                    dist < 1.5f -> 190f
+                    dist < 2.5f -> 150f
+                    dist < 3.5f -> 110f
+                    dist < 4.5f -> 70f
+                    else -> null
+                }
+                if (value != null) put(cx + dx, cy + dy, value)
+            }
+        }
         put(cx + 6, cy, 36f)
         com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
         val core = green[cy * width + cx]
@@ -763,11 +773,40 @@ class StackMathTest {
         val far = green[cy * width + cx + 4]
         val neighbour = green[cy * width + cx + 6]
         assertTrue("core $core", core > 200f)
-        assertTrue("near wing $near", near > 90f)
-        assertTrue("mid skirt $mid", mid < 70f)
-        assertTrue("far skirt $far vs sky 20", far < 40f)
+        assertTrue("near wing $near stayed wide", near > 150f)
+        assertTrue("mid skirt $mid", mid < 80f)
+        assertTrue("far skirt $far vs sky 20", far < 45f)
         assertTrue("neighbour star $neighbour", neighbour > 30f)
-        assertTrue("core stayed a peak $core vs $near", core > near + 20f)
+        assertTrue("core stayed a peak $core vs $near", core > near)
+    }
+
+    @Test
+    fun aCompactStarKeepsTheSameNearWingAsBefore() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 10f }
+        val green = FloatArray(width * height) { 12f }
+        val blue = FloatArray(width * height) { 9f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 70f)
+        put(cx - 1, cy, 68f)
+        put(cx, cy + 1, 66f)
+        put(cx, cy - 1, 64f)
+        put(cx + 2, cy, 42f)
+        put(cx + 3, cy, 28f)
+        com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
+        val near = green[cy * width + cx + 1]
+        val core = green[cy * width + cx]
+        assertTrue("core $core", core > 200f)
+        assertTrue("compact near wing $near", near in 16f..50f)
     }
 
     @Test
