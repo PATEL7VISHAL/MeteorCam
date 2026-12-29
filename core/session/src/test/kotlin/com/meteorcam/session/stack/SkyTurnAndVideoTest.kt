@@ -220,7 +220,7 @@ class SkyTurnAndVideoTest {
         WingLoops.maxAcross(luma, across, w, 4, 0, h)
         WingLoops.maxDown(across, peak, w, h, 4, 0, h)
         WingLoops.compressLive(a, a.copyOf(), a.copyOf(), luma, peak, w, h, 0, h, 12f, 30f, 13f, 0.4f)
-        val bright = WingLoops.bright(luma, w, 0, h, 30f, 100)
+        val bright = WingLoops.bright(luma, w, 0, h, 30f, 100)!!
         WingLoops.compressSparse(b, b.copyOf(), b.copyOf(), luma, FloatArray(w * h), bright, w, h, 4, 12f, 30f, 13f, 0.4f)
         assertTrue(!a.contentEquals(luma))
         assertArrayEquals(a, b, 0f)
