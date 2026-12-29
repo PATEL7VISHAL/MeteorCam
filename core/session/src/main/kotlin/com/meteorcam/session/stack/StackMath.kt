@@ -71,6 +71,7 @@ fun captureReservedBytes(
     stacking: Boolean,
     dark: Boolean,
     timelapse: Boolean,
+    rotate: Boolean = stacking,
 ): Long {
     if (width <= 0 || height <= 0) return 0L
     val pixels = width.toLong() * height.toLong()
@@ -80,13 +81,16 @@ fun captureReservedBytes(
     if (stacking && dark) reserved += pixels / 8L
     if (stacking) {
         val bins = (width / 4).toLong() * (height / 4).toLong()
-        reserved += bins * 8L
-        reserved += meanRotateScratchBytes(width)
+        // Stack bins and the detection worker's own copy.
+        reserved += bins * 16L
+        if (rotate) reserved += meanRotateScratchBytes(width)
     }
     if (timelapse) {
         val binPixels = pixels / 4L
         // RGB, grade scratch, pixel ring, and the rolling average. GPU storage is off the Java heap.
         reserved += binPixels * 4L * 14L
+        // Video queue of 2. The active grade frame is the extra RAW already left out of the queue fit.
+        reserved += pixels * 2L * 2L
     }
     return reserved
 }
@@ -308,6 +312,8 @@ class RunningStack(
     private var hot: HotMask? = null
     private var starBins: IntArray? = null
     private var starScratch: IntArray? = null
+    private var detectBins: IntArray? = null
+    private var detectScratch: IntArray? = null
     private var previousStars: List<Star>? = null
     private var previousStarShiftX = 0f
     private var previousStarShiftY = 0f
@@ -351,6 +357,8 @@ class RunningStack(
         hotFor = null
         starBins = null
         starScratch = null
+        detectBins = null
+        detectScratch = null
         previousStars = null
         previousStarShiftX = 0f
         previousStarShiftY = 0f
@@ -378,22 +386,33 @@ class RunningStack(
         if (meanAngle != 0f) reorientMean(-meanAngle, countAsResample = false)
     }
 
+    /** True once a star lock has been taken. */
+    val hasStarLock: Boolean get() = anchored
+
     /** Times one mean rotate on the current stack. Used by the phone benchmark. */
     fun measureMeanRotateNs(): Long {
         if (!nearestTurn || mean.isEmpty() || integrated == 0) return 0L
         val start = System.nanoTime()
         reorientMean(0.001f, countAsResample = false)
         val elapsed = System.nanoTime() - start
-        reorientMean(-0.001f, countAsResample = false)
         meanAngle = 0f
         return elapsed
+    }
+
+    /** Times the per-frame resample that shutters of 1 s and longer use. Used by the phone benchmark. */
+    fun measureFrameResampleNs(samples: ShortArray, dark: ShortArray?): Long {
+        if (mean.isEmpty() || samples.size != mean.size) return 0L
+        val master = dark?.takeIf { it.size == mean.size }
+        accumulateBilinear(samples, master, 1.5f, 0.5f, 0.002f, rowCount = minOf(height, 192))
+        val start = System.nanoTime()
+        accumulateBilinear(samples, master, 1.5f, 0.5f, 0.002f, rowCount = height)
+        return System.nanoTime() - start
     }
 
     /** Own threads, so a long resample does not sit behind the timelapse on the common pool. */
     private val rowPool = java.util.concurrent.Executors.newFixedThreadPool(8) { runnable ->
         Thread(runnable, "meteorcam-rows").apply {
             isDaemon = true
-            priority = Thread.MAX_PRIORITY
         }
     }
 
@@ -439,7 +458,7 @@ class RunningStack(
         if (dark != null && dark.size == width * height) hotPixels(dark)
         // The first full-size resample is otherwise compiled while frames are already arriving,
         // and that stall drops most of a short 0.5 s run. Warm it here, then clear the scratch mean.
-        if (width >= 64 && height >= 64) {
+        if (width >= 64 && height >= 64 && applyRotation) {
             // A short strip is enough for the runtime to compile the resample. A full first pass
             // stayed interpreted for about a minute and dropped the rest of the run.
             if (nearestTurn) {
@@ -475,16 +494,18 @@ class RunningStack(
     }
 
     /** Star find that does not touch the stack's reused bin buffers, so the next frame can be scanned early. */
-    fun detectFrame(samples: ShortArray, dark: ShortArray?): List<Star> {
+    fun detectFrame(samples: ShortArray, dark: ShortArray?, refine: Boolean = refineStars): List<Star> {
         // Leave cores for the sky-turn resample that runs at the same time.
         return detectStars(
             samples,
             width,
             height,
             dark = dark,
+            binsOut = detectBins(),
+            scratchOut = detectScratch(),
             hot = hotMaskFor(dark),
             workers = 4,
-            refine = refineStars,
+            refine = refine,
         )
     }
 
@@ -506,7 +527,17 @@ class RunningStack(
             integrated += 1
             return AddResult(true, 0, 0, null)
         }
-        val detected = detectedStars ?: detectFrame(samples, dark)
+        val detected = detectedStars ?: detectStars(
+            samples,
+            width,
+            height,
+            dark = dark,
+            binsOut = starBins(),
+            scratchOut = starScratch(),
+            hot = hotMaskFor(dark),
+            workers = 4,
+            refine = refineStars,
+        )
         val skyMoved = if (previousStars != null) {
             hypot(lastShiftX - previousStarShiftX, lastShiftY - previousStarShiftY)
         } else {
@@ -659,6 +690,7 @@ class RunningStack(
         var shiftX = guessX
         var shiftY = guessY
         var locked = false
+        val radius = hypot(cx, cy)
         repeat(3) {
             val derotated = derotateStars(stars, angle, cx, cy)
             val cosA = cos(-angle)
@@ -680,6 +712,8 @@ class RunningStack(
             shiftX = backCos * shift.first - backSin * shift.second
             shiftY = backSin * shift.first + backCos * shift.second
             locked = true
+            // A 0.5 s step is already close. Stop once a corner would move by less than a fifth of a pixel.
+            if (abs(residual) * radius < 0.20f) return Triple(shiftX, shiftY, angle)
         }
         return if (locked) Triple(shiftX, shiftY, angle) else null
     }
@@ -860,6 +894,20 @@ class RunningStack(
         val known = starScratch
         if (known != null && known.size == size) return known
         return IntArray(size).also { starScratch = it }
+    }
+
+    private fun detectBins(): IntArray {
+        val size = (width / 4) * (height / 4)
+        val known = detectBins
+        if (known != null && known.size == size) return known
+        return IntArray(size).also { detectBins = it }
+    }
+
+    private fun detectScratch(): IntArray {
+        val size = (width / 4) * (height / 4)
+        val known = detectScratch
+        if (known != null && known.size == size) return known
+        return IntArray(size).also { detectScratch = it }
     }
 
     private fun blend(destination: Int, value: Float) {
@@ -1090,6 +1138,7 @@ fun detectStars(
     }
     val scratch = scratchOut?.takeIf { it.size == bins.size } ?: IntArray(bins.size)
     val threshold = starBinThreshold(bins, scratch) ?: return emptyList()
+    val localScratch = IntArray(49)
     val peaks = ArrayList<Star>()
     for (binY in 1 until binsHigh - 1) {
         val row = binY * binsWide
@@ -1108,7 +1157,7 @@ fun detectStars(
                 }
                 if (!brightest) break
             }
-            if (brightest && (!refine || standsOutLocally(bins, binsWide, binsHigh, binX, binY, value))) {
+            if (brightest && (!refine || standsOutLocally(bins, binsWide, binsHigh, binX, binY, value, localScratch))) {
                 val coarseX = binX * bin + bin / 2
                 val coarseY = binY * bin + bin / 2
                 if (!refine) {
@@ -1141,9 +1190,43 @@ internal fun keepSpreadStars(peaks: List<Star>, width: Int, height: Int, limit: 
         if (previous == null || star.score > previous.score) best[index] = star
     }
     val spread = best.filterNotNull()
-    val extra = peaks.filter { star -> spread.none { it.x == star.x && it.y == star.y } }
-        .sortedByDescending { it.score }
-    return (spread + extra).take(limit)
+    val room = limit - spread.size
+    if (room <= 0) return spread.take(limit)
+    // A noisy frame has tens of thousands of peaks. Keep only the brightest few in order
+    // instead of sorting them all. Equal scores stay in their original order.
+    var minX = Float.MAX_VALUE
+    var maxX = -Float.MAX_VALUE
+    for (star in spread) {
+        if (star.x < minX) minX = star.x
+        if (star.x > maxX) maxX = star.x
+    }
+    val extra = arrayOfNulls<Star>(room)
+    var kept = 0
+    for (star in peaks) {
+        val score = star.score
+        if (kept == room && score <= extra[room - 1]!!.score) continue
+        if (star.x >= minX && star.x <= maxX) {
+            var taken = false
+            for (k in spread.indices) {
+                val other = spread[k]
+                if (other.x == star.x && other.y == star.y) {
+                    taken = true
+                    break
+                }
+            }
+            if (taken) continue
+        }
+        var at = if (kept < room) kept++ else room - 1
+        while (at > 0 && extra[at - 1]!!.score < score) {
+            extra[at] = extra[at - 1]
+            at -= 1
+        }
+        extra[at] = star
+    }
+    val out = ArrayList<Star>(spread.size + kept)
+    out.addAll(spread)
+    for (k in 0 until kept) out += extra[k]!!
+    return out
 }
 
 /**
@@ -1350,19 +1433,34 @@ private fun lightAt(samples: ShortArray, dark: ShortArray?, index: Int): Float {
 }
 
 /** Value at index [k] after an ascending sort. The array is reordered. */
-internal fun selectKth(values: IntArray, k: Int): Int {
-    if (values.isEmpty()) return 0
+internal fun selectKth(values: IntArray, k: Int, length: Int = values.size): Int {
+    if (values.isEmpty() || length <= 0) return 0
     var lo = 0
-    var hi = values.lastIndex
+    var hi = minOf(length, values.size) - 1
     val target = k.coerceIn(0, hi)
     while (lo < hi) {
         val pivot = medianOfThree(values[lo], values[(lo + hi) ushr 1], values[hi])
-        val equal = partitionEqual(values, lo, hi, pivot)
-        when {
-            target in equal.start..equal.endInclusive -> return values[target]
-            target < equal.start -> hi = equal.start - 1
-            else -> lo = equal.endInclusive + 1
+        // Groups values below, equal to, and above the pivot. The pivot comes from this range,
+        // so the equal span is not empty.
+        var less = lo
+        var index = lo
+        var greater = hi
+        while (index <= greater) {
+            val value = values[index]
+            if (value < pivot) {
+                values[index] = values[less]
+                values[less] = value
+                less += 1
+                index += 1
+            } else if (value > pivot) {
+                values[index] = values[greater]
+                values[greater] = value
+                greater -= 1
+            } else {
+                index += 1
+            }
         }
+        if (target < less) hi = less - 1 else if (target > greater) lo = greater + 1 else return values[target]
     }
     return values[lo]
 }
@@ -1373,35 +1471,6 @@ private fun medianOfThree(a: Int, b: Int, c: Int): Int = when {
     b <= a && a <= c -> a
     c <= a && a <= b -> a
     else -> c
-}
-
-private class EqualSpan(val start: Int, val endInclusive: Int)
-
-/** Groups values below, equal to, and above [pivot]. The pivot is taken from this range, so the equal span is not empty. */
-private fun partitionEqual(values: IntArray, lo: Int, hi: Int, pivot: Int): EqualSpan {
-    var less = lo
-    var index = lo
-    var greater = hi
-    while (index <= greater) {
-        val value = values[index]
-        when {
-            value < pivot -> {
-                val swap = values[less]
-                values[less] = value
-                values[index] = swap
-                less += 1
-                index += 1
-            }
-            value > pivot -> {
-                val swap = values[greater]
-                values[greater] = value
-                values[index] = swap
-                greater -= 1
-            }
-            else -> index += 1
-        }
-    }
-    return EqualSpan(less, greater)
 }
 
 fun translation(
@@ -1547,21 +1616,28 @@ internal fun standsOutLocally(
     binX: Int,
     binY: Int,
     value: Int,
+    scratch: IntArray? = null,
 ): Boolean {
     val radius = 3
-    val sample = IntArray((radius * 2 + 1) * (radius * 2 + 1))
+    val sample = scratch?.takeIf { it.size >= (radius * 2 + 1) * (radius * 2 + 1) }
+        ?: IntArray((radius * 2 + 1) * (radius * 2 + 1))
     var n = 0
-    for (y in (binY - radius)..(binY + radius)) {
-        if (y !in 0 until binsHigh) continue
+    var above = 0
+    val ceiling = value - 3
+    for (y in max(0, binY - radius)..minOf(binsHigh - 1, binY + radius)) {
         val row = y * binsWide
-        for (x in (binX - radius)..(binX + radius)) {
-            if (x !in 0 until binsWide) continue
+        for (x in max(0, binX - radius)..minOf(binsWide - 1, binX + radius)) {
             if (x == binX && y == binY) continue
-            sample[n++] = bins[row + x]
+            val near = bins[row + x]
+            sample[n++] = near
+            if (near > ceiling) above += 1
         }
     }
     if (n < 4) return true
-    val local = selectKth(sample, n / 2)
+    // The median must sit at least 3 below the peak. When too many neighbours are higher than
+    // that, the answer is already no.
+    if (n - above <= n / 2) return false
+    val local = selectKth(sample, n / 2, n)
     var spread = 0
     for (i in 0 until n) spread += abs(sample[i] - local)
     val noise = (spread / n).coerceAtLeast(1)
@@ -1936,41 +2012,83 @@ fun stackFileBytes(width: Int, height: Int): Long {
     return width.toLong() * height.toLong() * 4L
 }
 
+/** Black level of [benchmarkField]. The benchmark dark sits on this level. */
+const val BENCHMARK_BLACK_LEVEL = 64
+
 /**
- * A dim sky with a few hot pixels on bin centers. Used to time stacking on a frame
- * the size of the selected RAW. The pattern is bright enough for star alignment.
+ * A short night exposure the size of the selected RAW: a dim sky a few counts above
+ * [BENCHMARK_BLACK_LEVEL], sensor noise, darker corners, and scattered stars of mixed brightness.
+ * The noise matters. On a live frame tens of thousands of noise peaks are checked before the
+ * stars are kept, and that is most of the cost of the full star lock. A black sky with a few
+ * peaks skips that work. [gain] scales the counts for a sensor deeper than 10 bits.
  */
-fun benchmarkField(width: Int, height: Int): ShortArray {
+fun benchmarkField(width: Int, height: Int, gain: Int = 1): ShortArray {
+    val scale = gain.coerceIn(1, 16)
     val samples = ShortArray(width * height)
     if (width < 16 || height < 16) {
-        samples.fill(40)
+        samples.fill((66 * scale).toShort())
         return samples
     }
-    // A noisy sky with winged stars is closer to a live frame than five lone peaks.
-    var seed = 1
-    for (i in samples.indices) {
-        seed = seed * 1_103_515_245 + 12_345
-        samples[i] = (46 + ((seed ushr 16) and 7)).toShort()
+    // Three uniform draws summed are close enough to Gaussian noise. A table keeps 12 MP cheap.
+    val table = IntArray(4096)
+    var seed = 0x2545F491
+    fun next(): Int {
+        seed = seed xor (seed shl 13)
+        seed = seed xor (seed ushr 17)
+        seed = seed xor (seed shl 5)
+        return seed
     }
-    var starY = height / 8
-    while (starY < height - 8) {
-        var starX = width / 8
-        while (starX < width - 8) {
-            val x = (starX / 4) * 4 + 2
-            val y = (starY / 4) * 4 + 2
-            if (x in 2 until width - 2 && y in 2 until height - 2) {
-                samples[y * width + x] = 12000
-                samples[y * width + x - 1] = 1800
-                samples[y * width + x + 1] = 1800
-                samples[(y - 1) * width + x] = 1800
-                samples[(y + 1) * width + x] = 1800
-            }
-            starX += (width / 7).coerceAtLeast(8)
+    for (i in table.indices) {
+        val r = next()
+        val sum = (r and 0xFF) + ((r ushr 8) and 0xFF) + ((r ushr 16) and 0xFF) - 382
+        // Sum of three 8-bit draws has a sigma of about 128. Scale to about 2.5 counts.
+        table[i] = Math.round(sum * 2.5f / 128f)
+    }
+    val cx = width / 2f
+    val cy = height / 2f
+    val invR2 = 1f / (cx * cx + cy * cy)
+    for (y in 0 until height) {
+        val row = y * width
+        val dy = y - cy
+        var offset = next() and 4095
+        for (x in 0 until width) {
+            val dx = x - cx
+            // About 3 counts at the centre and 1 in the corners.
+            val sky = (3.4f - 2.6f * (dx * dx + dy * dy) * invR2).toInt()
+            val value = BENCHMARK_BLACK_LEVEL + sky + table[offset]
+            samples[row + x] = (value * scale).toShort()
+            offset = (offset + 1) and 4095
         }
-        starY += (height / 6).coerceAtLeast(8)
     }
-    samples[(height / 3) * width + width / 3] = 20000
-    samples[(height * 2 / 3) * width + width * 2 / 3] = 20000
+    // One star in each cell of a jittered grid, so every part of the frame has some and no two
+    // pairs share a spacing that could confuse the match.
+    val columns = (width / 160).coerceIn(3, 12)
+    val rows = (height / 160).coerceIn(3, 9)
+    val margin = minOf(16, minOf(width, height) / 8)
+    val cellW = (width - 2 * margin).toFloat() / columns
+    val cellH = (height - 2 * margin).toFloat() / rows
+    val top = 1023
+    for (r in 0 until rows) {
+        for (c in 0 until columns) {
+            val jx = ((next() ushr 8) and 0xFFFF) / 65535f
+            val jy = ((next() ushr 8) and 0xFFFF) / 65535f
+            val jb = ((next() ushr 8) and 0xFFFF) / 65535f
+            val sx = margin + (c + 0.15f + 0.7f * jx) * cellW
+            val sy = margin + (r + 0.15f + 0.7f * jy) * cellH
+            val peak = 120f + 700f * jb * jb
+            val ix = sx.toInt()
+            val iy = sy.toInt()
+            for (y in max(0, iy - 4)..minOf(height - 1, iy + 5)) {
+                for (x in max(0, ix - 4)..minOf(width - 1, ix + 5)) {
+                    val d2 = (x - sx) * (x - sx) + (y - sy) * (y - sy)
+                    val add = (peak * kotlin.math.exp(-d2 / 2.4f)).toInt()
+                    if (add == 0) continue
+                    val i = y * width + x
+                    samples[i] = (minOf(top, (samples[i].toInt() and 0xFFFF) / scale + add) * scale).toShort()
+                }
+            }
+        }
+    }
     return samples
 }
 

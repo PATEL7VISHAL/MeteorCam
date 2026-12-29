@@ -6,6 +6,7 @@ import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES31
+import com.meteorcam.session.stack.AstroGradeWorkspace
 import com.meteorcam.session.stack.AstroSmoothing
 import com.meteorcam.session.stack.compressStarWings
 import com.meteorcam.session.stack.CRISP_SATURATION
@@ -54,11 +55,12 @@ internal class GpuCrispGrade(
         luma: FloatArray,
         smoothing: AstroSmoothing,
         pixels: IntArray,
+        reuse: AstroGradeWorkspace? = null,
     ): IntArray? {
         if (failed || width < 2 || height < 2 || pixels.size < size) return null
         return try {
             if (!ensure()) return null
-            compressStarWings(red, green, blue, width, height, liftSkirt = false)
+            compressStarWings(red, green, blue, width, height, reuse = reuse, liftSkirt = false)
             val grid = measureGradeGrid(red, green, blue, width, height)
             val wbR = (grid.median[1] / max(grid.median[0], 1f)).coerceIn(0.55f, 2.2f)
             val wbB = (grid.median[1] / max(grid.median[2], 1f)).coerceIn(0.55f, 2.2f)
@@ -86,6 +88,18 @@ internal class GpuCrispGrade(
             failed = true
             release()
             null
+        }
+    }
+
+    /** Opens the EGL context on the grading thread before the first live frame. */
+    fun warm(): Boolean {
+        if (failed) return false
+        return try {
+            ensure()
+        } catch (_: Throwable) {
+            failed = true
+            release()
+            false
         }
     }
 

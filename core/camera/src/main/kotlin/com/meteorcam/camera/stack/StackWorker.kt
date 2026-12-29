@@ -49,7 +49,14 @@ internal class StackWorker(
     private val freeSamples = ArrayDeque<ShortArray>()
     private val sampleRefs = java.util.IdentityHashMap<ShortArray, Int>()
     private val timelapse = if (makeFrame != null && encodeFrame != null) {
-        TimelapsePipeline(makeFrame, encodeFrame, onConsumed = ::releaseSamples)
+        TimelapsePipeline(
+            makeFrame,
+            encodeFrame,
+            onConsumed = ::releaseSamples,
+            // With no stack, the video queue is the only buffer, so it takes the chosen length.
+            rawQueue = if (integrating) 2 else maxOf(2, buffer.capacity),
+            onGradeStart = { this.workspace?.gpu?.warm() },
+        )
     } else {
         null
     }
@@ -85,11 +92,6 @@ internal class StackWorker(
     }
 
     @Synchronized
-    fun recycleSamples(samples: ShortArray) {
-        if (samples.size == width * height && freeSamples.size < 1) freeSamples.addLast(samples)
-    }
-
-    @Synchronized
     private fun retainSamples(samples: ShortArray, count: Int) {
         sampleRefs[samples] = (sampleRefs[samples] ?: 0) + count
     }
@@ -107,18 +109,42 @@ internal class StackWorker(
 
     fun waitForRoom(waitMs: Long): Boolean = buffer.waitForRoom(waitMs)
 
+    /** Keeps [samples] out of the pool while the caller hands them to the video and the stack. */
+    fun holdSamples(samples: ShortArray) = retainSamples(samples, 1)
+
+    /** Ends [holdSamples]. The copy returns to the pool once every path has read it. */
+    fun doneWithSamples(samples: ShortArray) = releaseSamples(samples)
+
     fun offer(samples: ShortArray, waitMs: Long = 0L): Boolean {
-        if (closed.get() || !buffer.offer(samples, waitMs)) return false
+        if (closed.get()) return false
+        // The reference and the star find are in place before the stack thread can take the frame.
         retainSamples(samples, 1)
         val target = stack
-        if (align && target != null) {
-            synchronized(detectJobs) {
-                detectJobs[samples] = detectPool.submit<List<com.meteorcam.session.stack.Star>> {
-                    target.detectFrame(samples, dark)
-                }
-            }
+        val job = if (align && target != null) {
+            detectPool.submit<List<com.meteorcam.session.stack.Star>> {
+                target.detectFrame(samples, dark)
+            }.also { synchronized(detectJobs) { detectJobs[samples] = it } }
+        } else {
+            null
         }
-        return true
+        if (buffer.offer(samples, waitMs)) return true
+        if (job != null) {
+            synchronized(detectJobs) { detectJobs.remove(samples) }
+            // Let a started scan finish before this copy can be reused.
+            if (!job.cancel(false)) runCatching { job.get() }
+        }
+        releaseSamples(samples)
+        return false
+    }
+
+    /** Hands the RAW copy to the video. A short wait covers one grade, and the stack queue stays separate. */
+    fun offerTimelapse(samples: ShortArray): Boolean {
+        val video = timelapse ?: return false
+        retainSamples(samples, 1)
+        if (video.offer(samples, if (integrating) 80L else 200L)) return true
+        releaseSamples(samples)
+        video.noteDropped()
+        return false
     }
 
     fun finish(timeoutMs: Long = 60_000): RunningStack {
@@ -190,17 +216,6 @@ internal class StackWorker(
             } catch (error: Throwable) {
                 workerErrors += 1
                 android.util.Log.e("MeteorCam", "A frame was left out of the stack", error)
-            }
-        }
-        // Stack first so the sky-turn resample is not sharing cores with the video grade.
-        // The video still gets this RAW copy afterwards; a meteor frame is not dropped from the clip.
-        if (timelapse != null) {
-            retainSamples(frame, 1)
-            val handedToVideo = timelapse.offer(frame, if (target != null) 40L else 5_000L) ||
-                timelapse.offer(frame, 400L)
-            if (!handedToVideo) {
-                releaseSamples(frame)
-                timelapse.noteDropped()
             }
         }
         releaseSamples(frame)
@@ -355,7 +370,7 @@ internal fun binnedFramePixels(
     }
     temporal?.blend(red, green, blue)
     val owned = reuse?.nextPixels() ?: IntArray(binWidth * binHeight)
-    val gpuPixels = if (crisp) reuse?.gpu?.grade(red, green, blue, reuse.grade.luma, smoothing, owned) else null
+    val gpuPixels = if (crisp) reuse?.gpu?.grade(red, green, blue, reuse.grade.luma, smoothing, owned, reuse.grade) else null
     if (gpuPixels == null) {
         val pixels = astroGrade(red, green, blue, binWidth, binHeight, smoothing, crisp, reuse?.grade)
         if (pixels !== owned) System.arraycopy(pixels, 0, owned, 0, binWidth * binHeight)

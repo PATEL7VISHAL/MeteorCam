@@ -2,6 +2,9 @@
 
 ## 0.0.50-beta
 
+- The phone benchmark times overlapping stages together on a realistic noisy sky and spreads the occasional mean rotate across frames. Saved results are measured again.
+- The video takes each RAW frame as soon as it is copied. A full stack queue no longer drops that frame from the timelapse. A sudden bright meteor is kept in its own frame instead of being averaged into the neighbours.
+- The live grade reuses the star-wing buffers, star detection reuses its bin arrays, and the saved phone timing is used only for the same lens and RAW size.
 - A 0.5 s stack rotates the mean when the sky turns, then stays on the fast shift, so fewer frames miss the queue.
 - Safe compute is on by default. A shutter shorter than the phone can fully process uses a lighter path chosen once at capture start. The heap keeps a free slice instead of filling to the ceiling.
 - The phone benchmark times a short synthetic session on startup and records the full-path and light-path shutter floors.

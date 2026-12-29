@@ -37,6 +37,19 @@ fun minSafeShutterNs(measured: PhoneThroughput?): Long {
     return if (safe != null) (safe * 115L) / 100L else FALLBACK_SAFE_SHUTTER_NS
 }
 
+/** The saved timing, or null when it was measured for another lens or RAW size. */
+fun measuredFitsCapture(
+    measured: PhoneThroughput?,
+    cameraId: String?,
+    rawWidth: Int,
+    rawHeight: Int,
+): PhoneThroughput? {
+    val timed = measured ?: return null
+    if (cameraId != null && timed.cameraId != cameraId) return null
+    if (rawWidth > 0 && rawHeight > 0 && (timed.rawWidth != rawWidth || timed.rawHeight != rawHeight)) return null
+    return timed
+}
+
 /**
  * Safe compute on, and a shutter shorter than the phone's full-path floor, selects the light
  * route. Safe compute off always keeps the full path.
@@ -47,7 +60,11 @@ fun resolveProcessRoute(
     measured: PhoneThroughput?,
     stacking: Boolean,
     timelapse: Boolean,
+    cameraId: String? = null,
+    rawWidth: Int = 0,
+    rawHeight: Int = 0,
 ): ProcessRoute {
+    val timed = measuredFitsCapture(measured, cameraId, rawWidth, rawHeight)
     val nearest = nearestSkyTurn(exposureNs)
     val full = ProcessRoute(
         light = false,
@@ -58,9 +75,9 @@ fun resolveProcessRoute(
         note = null,
     )
     if (!safeCompute || exposureNs == null || exposureNs <= 0L) return full
-    val fullMin = minFullShutterNs(measured)
+    val fullMin = minFullShutterNs(timed)
     if (exposureNs >= fullMin) return full
-    val safeMin = minSafeShutterNs(measured)
+    val safeMin = minSafeShutterNs(timed)
     // A 0.5 s meteor shutter still needs the sky turn. Skip that turn only on a still shorter shutter.
     val keepTurn = exposureNs >= minOf(safeMin, 400_000_000L)
     val note = if (keepTurn) {

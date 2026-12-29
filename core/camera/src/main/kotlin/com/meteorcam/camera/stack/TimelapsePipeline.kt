@@ -1,6 +1,7 @@
 package com.meteorcam.camera.stack
 
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -20,6 +21,7 @@ internal class TimelapsePipeline(
     private var onConsumed: (ShortArray) -> Unit = {},
     rawQueue: Int = 2,
     pixelQueue: Int = 2,
+    private var onGradeStart: (() -> Unit)? = null,
 ) {
     private val raw = ArrayBlockingQueue<ShortArray>(rawQueue)
     private val ready = ArrayBlockingQueue<GradedFrame>(pixelQueue)
@@ -29,7 +31,7 @@ internal class TimelapsePipeline(
     private val failures = AtomicInteger(0)
     private val gradeThread = Thread(::gradeLoop, "meteorcam-grade")
     private val encodeThread = Thread(::encodeLoop, "meteorcam-encode")
-    private var primed = false
+    private val gradeReady = CountDownLatch(1)
     private var skyLock = -1f
 
     val droppedFrames: Int get() = dropped.get()
@@ -38,6 +40,9 @@ internal class TimelapsePipeline(
     fun start() {
         gradeThread.start()
         encodeThread.start()
+        // Hold the first RAW until the grade thread has opened the GPU. Otherwise the short
+        // video queue fills while shaders are still compiling, and those frames are dropped.
+        gradeReady.await(4, TimeUnit.SECONDS)
     }
 
     /** Waits up to [waitMs] for room. Returns false when the frame was left out of the timelapse. */
@@ -71,11 +76,20 @@ internal class TimelapsePipeline(
         makeFrame = null
         encodeFrame = null
         onConsumed = {}
+        onGradeStart = null
         return true
     }
 
     private fun gradeLoop() {
         try {
+            try {
+                onGradeStart?.invoke()
+            } catch (error: Throwable) {
+                android.util.Log.e("MeteorCam", "Timelapse grade could not warm up", error)
+            } finally {
+                onGradeStart = null
+                gradeReady.countDown()
+            }
             while (true) {
                 val frame = raw.poll(50, TimeUnit.MILLISECONDS)
                 if (frame == null) {
@@ -91,14 +105,9 @@ internal class TimelapsePipeline(
                 } finally {
                     onConsumed(frame)
                 } ?: continue
-                // The first graded frame fills the rolling average and the colour estimate. Encoding it
-                // made the clip start brighter than the frames that follow.
-                if (!primed) {
-                    primed = true
-                    continue
-                }
-                // The encoder always keeps draining, so this wait ends. A long wait means it is stuck, and the frame is dropped.
-                if (!ready.offer(graded, 30, TimeUnit.SECONDS)) {
+                // The first graded frame fills the rolling average and the colour estimate, and it is encoded.
+                // A long wait means the encoder is stuck. Drop this frame rather than stall the grade thread.
+                if (!ready.offer(graded, 2, TimeUnit.SECONDS)) {
                     dropped.incrementAndGet()
                 }
             }

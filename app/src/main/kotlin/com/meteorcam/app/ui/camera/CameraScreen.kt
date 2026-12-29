@@ -573,6 +573,9 @@ fun CameraScreen(coordinator: CaptureCoordinator, onOpenReport: () -> Unit) {
                 bufferFrames = settings.processBufferFrames,
                 sensorMinFrameNs = camera?.selectedRaw?.minFrameDurationNs,
                 safeCompute = settings.safeCompute,
+                cameraId = camera?.cameraId,
+                rawWidth = camera?.selectedRaw?.width ?: 0,
+                rawHeight = camera?.selectedRaw?.height ?: 0,
             )
             SideEffect { paceHeadline = pace.headline }
             val canStart = granted && !capturing && countdown == 0 && space?.allowed != false && built.accepted

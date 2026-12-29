@@ -130,6 +130,8 @@ class CapabilityInspector(
             colorMatrix = colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1).ifEmpty { base.colorMatrix },
             daylightColorMatrix = daylightColorMatrixOf(chars).ifEmpty { base.daylightColorMatrix },
             forwardMatrix = forwardMatrixOf(chars).ifEmpty { base.forwardMatrix },
+            referenceIlluminant1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt() ?: base.referenceIlluminant1,
+            referenceIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt() ?: base.referenceIlluminant2,
             exposureTimeMinNs = exposure?.lower ?: base.exposureTimeMinNs,
             exposureTimeMaxNs = exposure?.upper ?: base.exposureTimeMaxNs,
             isoMin = iso?.lower ?: base.isoMin,
@@ -232,6 +234,8 @@ class CapabilityInspector(
             colorMatrix = colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
             daylightColorMatrix = daylightColorMatrixOf(chars),
             forwardMatrix = forwardMatrixOf(chars),
+            referenceIlluminant1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt(),
+            referenceIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt(),
             timestampSource = timestampSourceName(chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)),
             maxFrameDurationNs = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION),
             exposureTimeMinNs = exposure?.lower,
@@ -443,11 +447,40 @@ class CapabilityInspector(
         return out
     }
 
-    private fun daylightColorMatrixOf(chars: CameraCharacteristics): List<Int> =
-        colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
-            .ifEmpty { colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) }
+    private fun daylightColorMatrixOf(chars: CameraCharacteristics): List<Int> {
+        val second = colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+        val first = colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+        return if (useSecondIlluminant(chars) && second.isNotEmpty()) second else first.ifEmpty { second }
+    }
 
-    private fun forwardMatrixOf(chars: CameraCharacteristics): List<Int> =
-        colorMatrixOf(chars, CameraCharacteristics.SENSOR_FORWARD_MATRIX2)
-            .ifEmpty { colorMatrixOf(chars, CameraCharacteristics.SENSOR_FORWARD_MATRIX1) }
+    private fun forwardMatrixOf(chars: CameraCharacteristics): List<Int> {
+        val second = colorMatrixOf(chars, CameraCharacteristics.SENSOR_FORWARD_MATRIX2)
+        val first = colorMatrixOf(chars, CameraCharacteristics.SENSOR_FORWARD_MATRIX1)
+        return if (useSecondIlluminant(chars) && second.isNotEmpty()) second else first.ifEmpty { second }
+    }
+
+    /** ColorMatrix2 belongs to illuminant 2. Use it only when that illuminant is closer to daylight. */
+    private fun useSecondIlluminant(chars: CameraCharacteristics): Boolean {
+        val first = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt()
+        val second = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt() ?: return true
+        if (daylightScore(second) <= daylightScore(first)) return true
+        return false
+    }
+
+    private fun daylightScore(illuminant: Int?): Int = when (illuminant) {
+        null -> 3
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65,
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAYLIGHT,
+        -> 0
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D75,
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D55,
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FINE_WEATHER,
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_CLOUDY_WEATHER,
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_SHADE,
+        -> 1
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D50,
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_C,
+        -> 2
+        else -> 4
+    }
 }

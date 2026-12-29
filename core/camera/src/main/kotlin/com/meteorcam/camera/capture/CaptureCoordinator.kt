@@ -230,7 +230,7 @@ class CaptureCoordinator(private val context: Context) {
         val raw = camera.selectedRaw ?: return
         val measured = _throughput.value
         val current = measured != null &&
-            measured.schemaVersion >= 6 &&
+            measured.schemaVersion >= com.meteorcam.session.analysis.PHONE_THROUGHPUT_SCHEMA &&
             measured.cameraId == camera.cameraId &&
             measured.rawWidth == raw.width &&
             measured.rawHeight == raw.height &&

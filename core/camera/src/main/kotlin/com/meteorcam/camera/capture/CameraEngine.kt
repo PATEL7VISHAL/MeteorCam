@@ -283,6 +283,9 @@ class CameraEngine(
             measured = store.readPhoneThroughput(),
             stacking = warmed.stackingEnabled && !warmed.integrateAsDark,
             timelapse = warmed.timelapseEnabled,
+            cameraId = camera.cameraId,
+            rawWidth = camera.selectedRaw?.width ?: 0,
+            rawHeight = camera.selectedRaw?.height ?: 0,
         )
         val plan = warmed.copy(
             lightProcess = route.light,
@@ -422,7 +425,6 @@ class CameraEngine(
                 null
             } else {
                 { samples ->
-                    // Settle frames are not queued. The first kept frame primes the video and is not encoded.
                     binnedFramePixels(
                         samples,
                         outWidth,
@@ -465,6 +467,7 @@ class CameraEngine(
                 stacking = useStack,
                 dark = darkSamples != null,
                 timelapse = makeTimelapseFrame != null,
+                rotate = useStack && plan.applySkyTurn,
             )
             val queueFrames = safeBufferFrames(
                 plan.processBufferFrames,
@@ -512,8 +515,8 @@ class CameraEngine(
                         !useStack ->
                             "Frames are encoded for the timelapse and are not added to a stack."
                         else ->
-                            "Keep every RAW is off. Each frame is copied, queued for the stack, and released. " +
-                                "The queue holds $queueFrames frames. A full queue drops that frame from the stack and capture continues." +
+                            "Keep every RAW is off. Each frame is copied, offered to the video, then queued for the stack, and released. " +
+                                "The stack queue holds $queueFrames frames. A full stack queue drops that frame from the stack and capture continues." +
                                     if (queueFrames < plan.processBufferFrames) {
                                         " The queue was shortened from ${plan.processBufferFrames} so this frame size stays inside memory."
                                     } else {
@@ -524,7 +527,7 @@ class CameraEngine(
                     "The viewfinder meters with auto exposure. Saved frames use the exposure and ISO selected when capture started.",
                 ) + listOfNotNull(route.note) + (
                     if (!plan.integrateAsDark && plan.warmupFrames > 0) {
-                        listOf("The first RAW is a settle frame. It is left out of the stack and the video. The next frame primes the video and is not encoded.")
+                        listOf("The first RAW is a settle frame. It is left out of the stack and the video. The next frame primes the video and is also encoded.")
                     } else {
                         emptyList()
                     }
@@ -942,7 +945,6 @@ class CameraEngine(
             if (worker.timelapseDropped > 0) {
                 notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
             }
-            notes += "The first kept frame primed the video colour and was left out of the clip."
             return notes
         }
         val notes = mutableListOf(
@@ -958,9 +960,6 @@ class CameraEngine(
         }
         if (worker.timelapseDropped > 0) {
             notes += "${worker.timelapseDropped} frames were left out of the timelapse because processing fell behind."
-        }
-        if (plan.timelapseEnabled) {
-            notes += "The first kept frame primed the video colour and was left out of the clip."
         }
         notes += "Star lock broke ${stack.motionEvents} times. Those frames stayed in the timelapse."
         if (stack.integrated == 0) {
@@ -1535,10 +1534,6 @@ class CameraEngine(
             notes += "RAW size ${image.width}x${image.height} did not match the stack."
             return false
         }
-        if (worker.depth() >= worker.capacity && !worker.waitForRoom(120L)) {
-            notes += fullBufferNote(worker)
-            return false
-        }
         val samples = try {
             copyRawSamples(image, crop, worker.obtainSamples())
         } catch (error: OutOfMemoryError) {
@@ -1552,21 +1547,26 @@ class CameraEngine(
                 return false
             }
         }
-        if (!worker.offer(samples, 80L)) {
-            worker.recycleSamples(samples)
-            notes += fullBufferNote(worker)
-            return false
+        var videoOk = false
+        var stackOk = false
+        // Without this hold the grader could finish and free the copy before the stack takes it.
+        worker.holdSamples(samples)
+        if (worker.gradesFrames) {
+            videoOk = worker.offerTimelapse(samples)
+            if (!videoOk) {
+                notes += "The video queue was full. This frame was left out of the timelapse, and capture continued."
+            }
         }
-        return true
-    }
-
-    private fun fullBufferNote(worker: StackWorker): String = when {
-        worker.gradesFrames && worker.integrating ->
-            "Processing buffer was full. This frame was left out of the stack and the timelapse, and capture continued."
-        worker.gradesFrames ->
-            "Processing buffer was full. This frame was left out of the timelapse, and capture continued."
-        else ->
-            "Processing buffer was full. This frame was left out of the stack and capture continued."
+        if (worker.integrating) {
+            val stackRoom = worker.depth() < worker.capacity || worker.waitForRoom(120L)
+            stackOk = stackRoom && worker.offer(samples, 80L)
+            if (!stackOk) {
+                notes += "The stack queue was full. This frame was left out of the stack, and capture continued."
+            }
+        }
+        worker.doneWithSamples(samples)
+        if (!videoOk && !stackOk) return false
+        return if (worker.integrating) stackOk else videoOk
     }
 
     private suspend fun takeJpeg(timestamp: Long): Image? {

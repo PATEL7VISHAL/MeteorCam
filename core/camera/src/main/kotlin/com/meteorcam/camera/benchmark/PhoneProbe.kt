@@ -1,18 +1,40 @@
 package com.meteorcam.camera.benchmark
 
 import android.content.Context
+import com.meteorcam.camera.stack.GradedFrame
 import com.meteorcam.camera.stack.TimelapseEncoder
 import com.meteorcam.camera.stack.TimelapseWorkspace
+import com.meteorcam.camera.stack.TimelapsePipeline
 import com.meteorcam.camera.stack.binnedFramePixels
+import com.meteorcam.camera.stack.levelScaleFor
+import com.meteorcam.session.analysis.PHONE_THROUGHPUT_SCHEMA
+import com.meteorcam.session.analysis.PathStages
+import com.meteorcam.session.analysis.framePeriodNs
+import com.meteorcam.session.analysis.longShutterPeriodNs
+import com.meteorcam.session.analysis.meanRotateIntervalNs
+import com.meteorcam.session.analysis.shutterFloorNs
+import com.meteorcam.session.analysis.stackPeriodNs
+import com.meteorcam.session.analysis.videoPeriodNs
 import com.meteorcam.session.model.CameraCapability
 import com.meteorcam.session.model.PhoneThroughput
 import com.meteorcam.session.stack.AstroSmoothing
+import com.meteorcam.session.stack.BENCHMARK_BLACK_LEVEL
+import com.meteorcam.session.stack.DARK_FRAC_SCALE
 import com.meteorcam.session.stack.RunningStack
+import com.meteorcam.session.stack.Star
 import com.meteorcam.session.stack.TemporalMean
 import com.meteorcam.session.stack.benchmarkField
-import com.meteorcam.session.stack.blackLevelOf
-import com.meteorcam.session.stack.packDark
+import com.meteorcam.session.stack.captureReservedBytes
+import com.meteorcam.session.stack.safeBufferFrames
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 sealed class ProbeOutcome {
     data class Measured(val throughput: PhoneThroughput) : ProbeOutcome()
@@ -20,11 +42,15 @@ sealed class ProbeOutcome {
 }
 
 /**
- * Times a short synthetic session the size of the selected RAW: dark subtract, star find,
- * alignment, stack, and timelapse grade. Capture itself is not opened. The whole pass is
- * meant to finish in well under 20 seconds.
+ * Times a short synthetic session the size of the selected RAW. Star find, stack, grade, and
+ * encode run on their own threads at the same time, as they do in a live capture. Capture
+ * itself is not opened. The whole pass is meant to finish in about 20 seconds.
  */
 object PhoneProbe {
+    private const val MAX_PAIRS = 5
+    private const val MIN_PAIRS = 3
+    private const val RUN_BUDGET_NS = 8_000_000_000L
+
     fun measure(
         context: Context,
         camera: CameraCapability,
@@ -37,79 +63,116 @@ object PhoneProbe {
         if (raw.width < 16 || raw.height < 16 || pixels > 60_000_000L) {
             return ProbeOutcome.Failed("The RAW size ${raw.width}×${raw.height} was not timed.")
         }
+        val began = System.nanoTime()
         return try {
+            val width = raw.width
+            val height = raw.height
             onStatus("Building a sample frame…")
-            val field = benchmarkField(raw.width, raw.height)
-            val dark = packDark(FloatArray(raw.width * raw.height) { 64f })
-            onStatus("Timing the full capture path…")
-            val full = timePath(
-                context,
-                field,
-                dark,
-                raw.width,
-                raw.height,
-                camera,
-                refineStars = true,
-                applyRotation = true,
-                nearestTurn = true,
-                crisp = true,
+            val levelScale = levelScaleFor(camera.whiteLevel)
+            val gain = Math.round(1f / levelScale).coerceIn(1, 16)
+            val field = benchmarkField(width, height, gain)
+            val darkLevel = (BENCHMARK_BLACK_LEVEL * gain * DARK_FRAC_SCALE).toInt().toShort()
+            val dark = ShortArray(width * height).also { it.fill(darkLevel) }
+
+            val stack = RunningStack(width, height, applyRotation = true, nearestTurn = true, refineStars = true)
+            val rig = Rig(context, camera, field, dark, stack, levelScale)
+            val timed: Run
+            try {
+                stack.prepare(dark)
+                rig.start()
+                onStatus("Timing star find, stack, and video together…")
+                timed = rig.run()
+            } finally {
+                rig.stop()
+            }
+            onStatus("Timing the sky turn…")
+            val rotateNs: Long
+            val resampleNs: Long
+            try {
+                rotateNs = stack.measureMeanRotateNs()
+                resampleNs = stack.measureFrameResampleNs(field, dark)
+            } finally {
+                stack.releaseWorkingBuffers()
+                stack.releaseMean()
+            }
+
+            val every = meanRotateIntervalNs(width, height)
+            val queue = safeBufferFrames(
+                3,
+                pixels * 2L,
+                captureReservedBytes(width, height, stacking = true, dark = true, timelapse = true),
+                Runtime.getRuntime().maxMemory(),
             )
-            System.gc()
-            onStatus("Timing the light capture path…")
-            val safe = timePath(
-                context,
-                field,
-                dark,
-                raw.width,
-                raw.height,
-                camera,
-                refineStars = false,
-                applyRotation = true,
-                nearestTurn = true,
-                crisp = true,
-            )
+            val fullStages = PathStages(median(timed.full), median(timed.add), median(timed.grade), median(timed.encode))
+            val safeStages = fullStages.copy(detectNs = median(timed.safe))
+            val fullNs = framePeriodNs(fullStages, rotateNs, every).coerceAtLeast(1L)
+            val safeNs = framePeriodNs(safeStages, rotateNs, every).coerceAtLeast(1L)
+            val longNs = longShutterPeriodNs(fullStages, resampleNs)
+            // The per-frame resample from 1 s up costs both paths the same, so it informs the
+            // pace warning and stays out of the choice between them.
+            val fullMin = shutterFloorNs(fullStages, rotateNs, every, queue)
+            // The light path does a subset of the same work, so it is never held to a higher floor.
+            val safeMin = minOf(shutterFloorNs(safeStages, rotateNs, every, queue), fullMin)
+
             val notes = mutableListOf(
-                "Processing was timed on a synthetic ${raw.width}×${raw.height} session with a packed dark, " +
-                    "star alignment, and the timelapse grade. The capture ceiling is the sensor's advertised minimum frame time.",
+                "Processing was timed on a synthetic ${width}×$height night sky. Star find, stack, grade, and " +
+                    "encode ran at the same time, as in a live capture. The capture ceiling is the sensor's advertised minimum frame time.",
             )
-            if (full.alignNs == 0L) {
+            if (!timed.locked) {
                 notes += "Star alignment did not lock on the sample, so the stack rate is the rate without alignment."
             }
-            if (!full.encodeIncluded) {
+            if (!rig.encodeIncluded) {
                 notes += "Video encode did not run. The timelapse rate is the grade only."
             }
-            notes += if (full.gpuGrade) {
-                "The full path used the same GPU crisp grade as a live session."
+            notes += if (rig.gpuGrade) {
+                "The timelapse used the same GPU crisp grade as a live session."
             } else {
-                "The GPU crisp grade was not available, so the full path used the CPU grade."
+                "The GPU crisp grade was not available, so the timelapse used the CPU grade."
             }
-            notes += "The full path needs a shutter of at least ${full.minShutterNs / 1_000_000} ms. " +
-                "The light path needs at least ${safe.minShutterNs / 1_000_000} ms."
-            if (full.rotateNs > 0L) {
-                notes += "One sky-turn rotate of the mean took ${full.rotateNs / 1_000_000} ms."
+            notes += "The full path needs a shutter of at least ${ms(fullMin)} ms. " +
+                "The light path needs at least ${ms(safeMin)} ms."
+            notes += "Star find ${ms(fullStages.detectNs)} ms full, ${ms(safeStages.detectNs)} ms light. " +
+                "Stack ${ms(fullStages.addNs)} ms. Grade ${ms(fullStages.gradeNs)} ms. Encode ${ms(fullStages.encodeNs)} ms."
+            if (rotateNs > 0L) {
+                notes += "Under 1 s the mean is rotated about every ${every / 1_000_000_000L} s, and one rotate took ${ms(rotateNs)} ms."
+            }
+            if (longNs > 0L) {
+                notes += "From 1 s up every frame is resampled, and a frame takes about ${ms(longNs)} ms."
             }
             if (raw.stallDurationNs > 0L) {
-                notes += "This sensor advertises a stall of ${raw.stallDurationNs / 1_000_000} ms after a frame."
+                notes += "This sensor advertises a stall of ${ms(raw.stallDurationNs)} ms after a frame."
             }
+            android.util.Log.i(
+                "MeteorCam",
+                "benchmark ready in ${ms(System.nanoTime() - began)} ms full=${ms(fullNs)} safe=${ms(safeNs)} " +
+                    "minFull=${ms(fullMin)} minSafe=${ms(safeMin)} rotate=${ms(rotateNs)} resample=${ms(resampleNs)} " +
+                    "full=${timed.full.map(::ms)} safe=${timed.safe.map(::ms)} add=${timed.add.map(::ms)} grade=${timed.grade.map(::ms)}",
+            )
             ProbeOutcome.Measured(
                 PhoneThroughput(
-                    schemaVersion = 6,
+                    schemaVersion = PHONE_THROUGHPUT_SCHEMA,
                     measuredAtEpochMs = System.currentTimeMillis(),
                     cameraId = camera.cameraId,
-                    rawWidth = raw.width,
-                    rawHeight = raw.height,
-                    stackFrameNs = full.stackNs,
-                    alignFrameNs = full.alignNs,
-                    timelapseFrameNs = full.videoNs,
-                    encodeIncluded = full.encodeIncluded,
+                    rawWidth = width,
+                    rawHeight = height,
+                    stackFrameNs = fullStages.addNs,
+                    alignFrameNs = if (timed.locked) stackPeriodNs(fullStages, rotateNs, every) else 0L,
+                    timelapseFrameNs = videoPeriodNs(fullStages),
+                    encodeIncluded = rig.encodeIncluded,
                     minFrameDurationNs = raw.minFrameDurationNs,
                     stallDurationNs = raw.stallDurationNs,
                     lastCaptureIntervalNs = lastCaptureIntervalNs?.takeIf { it > 0L },
                     notes = notes,
-                    fullFrameNs = full.frameNs,
-                    safeFrameNs = safe.frameNs,
-                    minFullShutterNs = full.minShutterNs,
-                    minSafeShutterNs = safe.minShutterNs,
+                    fullFrameNs = fullNs,
+                    safeFrameNs = minOf(safeNs, fullNs),
+                    minFullShutterNs = fullMin,
+                    minSafeShutterNs = safeMin,
+                    longFrameNs = longNs,
+                    meanRotateNs = rotateNs,
+                    fullDetectNs = fullStages.detectNs,
+                    safeDetectNs = safeStages.detectNs,
+                    gradeNs = fullStages.gradeNs,
+                    encodeNs = fullStages.encodeNs,
                 ),
             )
         } catch (_: OutOfMemoryError) {
@@ -119,140 +182,205 @@ object PhoneProbe {
         }
     }
 
-    private data class PathTiming(
-        val stackNs: Long,
-        val alignNs: Long,
-        val videoNs: Long,
-        val frameNs: Long,
-        val minShutterNs: Long,
-        val rotateNs: Long,
-        val encodeIncluded: Boolean,
-        val gpuGrade: Boolean,
+    private fun ms(nanos: Long) = nanos / 1_000_000L
+
+    private class Run(
+        val full: List<Long>,
+        val safe: List<Long>,
+        val add: List<Long>,
+        val grade: List<Long>,
+        val encode: List<Long>,
+        val locked: Boolean,
     )
 
-    private fun timePath(
-        context: Context,
-        field: ShortArray,
-        dark: ShortArray,
-        width: Int,
-        height: Int,
-        camera: CameraCapability,
-        refineStars: Boolean,
-        applyRotation: Boolean,
-        nearestTurn: Boolean,
-        crisp: Boolean,
-    ): PathTiming {
-        val stack = RunningStack(
-            width,
-            height,
-            applyRotation = applyRotation,
-            nearestTurn = nearestTurn,
-            refineStars = refineStars,
-        )
-        stack.prepare(dark)
-        val firstStars = stack.detectFrame(field, dark)
-        stack.add(field, dark, align = true, detectedStars = firstStars)
-        val alignSamples = LongArray(3)
-        var locked = true
-        repeat(3) { index ->
-            val start = System.nanoTime()
-            val stars = stack.detectFrame(field, dark)
-            val added = stack.add(field, dark, align = true, detectedStars = stars)
-            alignSamples[index] = System.nanoTime() - start
-            if (!added.integrated) locked = false
-        }
-        val alignNs = if (locked) median(alignSamples) else 0L
-        val rotateNs = if (nearestTurn) stack.measureMeanRotateNs() else 0L
-        stack.releaseWorkingBuffers()
-
-        val plain = RunningStack(width, height)
-        plain.add(field, dark = null, align = false)
-        val stackStart = System.nanoTime()
-        plain.add(field, dark = null, align = false)
-        val stackNs = System.nanoTime() - stackStart
-        plain.releaseWorkingBuffers()
-
-        val video = timeTimelapse(context, field, dark, width, height, camera, crisp)
-        // Live capture waits for detect and stack, then grades. The benchmark uses that same order.
-        val frameNs = alignNs + video.nanos
-        // A shutter shorter than one mean rotate uses the light path. The light path floor stays on the frame time.
-        val rotateFloor = if (refineStars && rotateNs > 0L) rotateNs else 0L
-        val minShutterNs = maxOf((frameNs * 115L) / 100L, rotateFloor).coerceAtLeast(1L)
-        return PathTiming(stackNs, alignNs, video.nanos, frameNs, minShutterNs, rotateNs, video.encodeIncluded, video.gpuGrade)
+    private fun median(values: List<Long>): Long {
+        if (values.isEmpty()) return 0L
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2
     }
 
-    private data class VideoTiming(val nanos: Long, val encodeIncluded: Boolean, val gpuGrade: Boolean)
+    private class Samples {
+        private val values = ArrayList<Long>()
+        @Synchronized fun add(v: Long) { values += v }
+        @Synchronized fun take(): List<Long> = ArrayList(values).also { values.clear() }
+    }
 
-    private fun timeTimelapse(
+    /** The live thread layout: one star-find thread, one stack thread, and the real video pipeline. */
+    private class Rig(
         context: Context,
-        field: ShortArray,
-        dark: ShortArray,
-        width: Int,
-        height: Int,
         camera: CameraCapability,
-        crisp: Boolean,
-    ): VideoTiming {
-        val black = blackLevelOf(camera.blackLevelPattern)
-        val orientation = camera.sensorOrientationDegrees ?: 90
-        val workspace = TimelapseWorkspace(width / 2, height / 2)
-        val smoothing = AstroSmoothing()
-        val temporal = TemporalMean(6)
-        fun frame() = binnedFramePixels(
-            field,
-            width,
-            height,
-            camera.colorFilterArrangement,
-            orientation,
-            black,
-            dark = dark,
-            crisp = crisp,
-            workspace = workspace,
-            smoothing = smoothing,
-            temporal = temporal,
-        )
-        return try {
-            frame()
-            val gpuGrade = workspace.gpu?.available == true
-            val grade = LongArray(3)
-            repeat(3) { index ->
-                val start = System.nanoTime()
-                frame()
-                grade[index] = System.nanoTime() - start
-            }
-            val gradeNs = median(grade)
-            if (!crisp) return VideoTiming(gradeNs, false, gpuGrade)
-            val file = File(context.cacheDir, "meteorcam-pace.mp4")
-            if (file.exists()) file.delete()
-            val encoder = TimelapseEncoder(file)
-            try {
-                val warm = frame() ?: return VideoTiming(gradeNs, false, gpuGrade)
-                encoder.add(warm)
-                val encoded = LongArray(2)
-                var encodedFrames = 0
-                repeat(2) { index ->
-                    val graded = frame() ?: return@repeat
-                    val start = System.nanoTime()
-                    encoder.add(graded)
-                    encoded[index] = System.nanoTime() - start
-                    encodedFrames += 1
+        private val field: ShortArray,
+        private val dark: ShortArray,
+        private val stack: RunningStack,
+        levelScale: Float,
+    ) {
+        private val width = stack.width
+        private val height = stack.height
+        private val file = File(context.cacheDir, "meteorcam-pace.mp4").also { it.delete() }
+        private val encoder = TimelapseEncoder(file)
+        private val workspace = TimelapseWorkspace(width / 2, height / 2)
+        private val smoothing = AstroSmoothing()
+        private val temporal = TemporalMean(6)
+        private val fullDetect = Samples()
+        private val safeDetect = Samples()
+        private val add = Samples()
+        private val grade = Samples()
+        private val encode = Samples()
+        private val stackRoom = Semaphore(2)
+        private val videoRoom = Semaphore(2)
+        private val detectPool = Executors.newSingleThreadExecutor { Thread(it, "meteorcam-detect").apply { isDaemon = true } }
+        private val stackQueue = LinkedBlockingQueue<Future<List<Star>>>()
+        private val stopMark: Future<List<Star>> = java.util.concurrent.CompletableFuture.completedFuture(emptyList())
+        @Volatile private var failure: Throwable? = null
+        @Volatile var gpuGrade = false
+            private set
+        var encodeIncluded = false
+            private set
+
+        private val video = TimelapsePipeline(
+            makeFrame = { samples ->
+                val t = System.nanoTime()
+                val out: GradedFrame? = try {
+                    binnedFramePixels(
+                        samples, width, height, camera.colorFilterArrangement,
+                        camera.sensorOrientationDegrees ?: 90,
+                        blackLevel = BENCHMARK_BLACK_LEVEL.toFloat(),
+                        dark = dark, levelScale = levelScale,
+                        smoothing = smoothing, temporal = temporal, crisp = true, workspace = workspace,
+                    )
+                } catch (error: Throwable) {
+                    failure = error
+                    null
                 }
-                val finished = encoder.finish()
-                if (!finished || encodedFrames < 2) VideoTiming(gradeNs, false, gpuGrade)
-                else VideoTiming(gradeNs + median(encoded), true, gpuGrade)
-            } catch (_: Exception) {
-                runCatching { encoder.finish() }
-                VideoTiming(gradeNs, false, gpuGrade)
-            } finally {
-                if (file.exists()) file.delete()
-            }
-        } finally {
-            workspace.release()
-        }
-    }
+                grade.add(System.nanoTime() - t)
+                gpuGrade = workspace.gpu?.available == true
+                if (out == null) videoRoom.release()
+                out
+            },
+            encodeFrame = { frame ->
+                val t = System.nanoTime()
+                encoder.add(frame)
+                encode.add(System.nanoTime() - t)
+                videoRoom.release()
+            },
+            onGradeStart = { workspace.gpu?.warm() },
+        )
 
-    private fun median(values: LongArray): Long {
-        val sorted = values.copyOf()
-        sorted.sort()
-        return sorted[sorted.size / 2]
+        private val stackThread = Thread({
+            while (true) {
+                val job = stackQueue.take()
+                if (job === stopMark) break
+                try {
+                    val stars = job.get()
+                    val t = System.nanoTime()
+                    stack.add(field, dark, align = true, detectedStars = stars)
+                    add.add(System.nanoTime() - t)
+                } catch (error: Throwable) {
+                    failure = error.cause ?: error
+                } finally {
+                    stackRoom.release()
+                }
+            }
+        }, "meteorcam-stack").apply { isDaemon = true }
+
+        fun start() {
+            video.start()
+            stackThread.start()
+        }
+
+        /**
+         * Feeds frames to the stack and the video together. The full and light star finders take
+         * turns, so both see the same heat and the same load from the other stages.
+         */
+        fun run(): Run {
+            // The first frames pay for compiling and for opening the encoder.
+            var anchor: List<Star> = emptyList()
+            for (i in 0 until 2) {
+                feed(i) {
+                    val stars = stack.detectFrame(field, dark, refine = i == 0)
+                    if (i == 0) anchor = stars
+                    anchor
+                }
+            }
+            drain(stackRoom)
+            drain(videoRoom)
+            check()
+            val fullFound = anchor.size >= 3
+            if (!fullFound) {
+                anchor = stack.detectFrame(field, dark, refine = false)
+                stack.add(field, dark, align = true, detectedStars = anchor)
+            }
+            listOf(add, grade, encode).forEach { it.take() }
+            val began = System.nanoTime()
+            var index = 2
+            var pairs = 0
+            while (pairs < MAX_PAIRS && (pairs < MIN_PAIRS || System.nanoTime() - began < RUN_BUDGET_NS)) {
+                val order = if (pairs % 2 == 0) listOf(true, false) else listOf(false, true)
+                for (refine in order) {
+                    feed(index++) {
+                        val t = System.nanoTime()
+                        val stars = stack.detectFrame(field, dark, refine)
+                        (if (refine) fullDetect else safeDetect).add(System.nanoTime() - t)
+                        // One finder feeds the match, so the lock is not disturbed by switching.
+                        if (refine == fullFound) stars else anchor
+                    }
+                }
+                pairs += 1
+            }
+            drain(stackRoom)
+            drain(videoRoom)
+            check()
+            return Run(fullDetect.take(), safeDetect.take(), add.take(), grade.take(), encode.take(),
+                fullFound && stack.hasStarLock && stack.motionEvents == 0)
+        }
+
+        private fun feed(index: Int, find: () -> List<Star>) {
+            take(stackRoom)
+            take(videoRoom)
+            check()
+            video.offer(field, 1_000L)
+            stackQueue.put(detectPool.submit<List<Star>> { drift(find(), index) })
+        }
+
+        /** Moves the found stars a little each frame, so matching and the shifted stack do live work. */
+        private fun drift(stars: List<Star>, index: Int): List<Star> {
+            if (index == 0) return stars
+            val cx = width / 2f
+            val cy = height / 2f
+            // Stays under one pixel at the corner. The rotate itself is timed on its own.
+            val angle = (0.6f / hypot(cx, cy)) * minOf(index, 12) / 12f
+            val c = cos(angle)
+            val s = sin(angle)
+            return stars.map {
+                val dx = it.x - cx
+                val dy = it.y - cy
+                Star(c * dx - s * dy + cx + 0.4f * index, s * dx + c * dy + cy + 0.2f * index, it.score)
+            }
+        }
+
+        private fun take(room: Semaphore) {
+            if (!room.tryAcquire(30, TimeUnit.SECONDS)) error("The benchmark stalled.")
+        }
+
+        private fun drain(room: Semaphore) {
+            take(room)
+            take(room)
+            room.release(2)
+        }
+
+        private fun check() {
+            failure?.let { throw it }
+        }
+
+        fun stop() {
+            stackQueue.put(stopMark)
+            if (stackThread.isAlive) stackThread.join(30_000L)
+            detectPool.shutdownNow()
+            val stopped = video.finish(30_000L)
+            encodeIncluded = runCatching { encoder.finish() }.getOrDefault(false)
+            if (stopped) workspace.release()
+            file.delete()
+        }
     }
 }

@@ -304,10 +304,12 @@ data class CameraCapability(
     val blackLevelPattern: String? = null,
     /** ColorMatrix1 as 9 rationals, numerator and denominator interleaved. Empty means identity. */
     val colorMatrix: List<Int> = emptyList(),
-    /** Daylight ColorMatrix2 when the phone reports it, otherwise ColorMatrix1. */
+    /** Colour matrix whose reference illuminant is closest to daylight. */
     val daylightColorMatrix: List<Int> = emptyList(),
-    /** ForwardMatrix2 when the phone reports it, otherwise ForwardMatrix1. */
+    /** Forward matrix that belongs with [daylightColorMatrix]. */
     val forwardMatrix: List<Int> = emptyList(),
+    val referenceIlluminant1: Int? = null,
+    val referenceIlluminant2: Int? = null,
     val timestampSource: String? = null,
     val maxFrameDurationNs: Long? = null,
     val exposureTimeMinNs: Long? = null,
@@ -520,30 +522,38 @@ data class BenchmarkReport(
  */
 @Serializable
 data class PhoneThroughput(
-    val schemaVersion: Int = 6,
+    val schemaVersion: Int = 7,
     val measuredAtEpochMs: Long,
     val cameraId: String,
     val rawWidth: Int,
     val rawHeight: Int,
-    /** One frame added to the stack with alignment off. */
+    /** One frame matched and added on the stack thread. */
     val stackFrameNs: Long,
-    /** One frame added with star alignment. Zero when the sample had no star pattern. */
+    /** Time between aligned stack frames. Zero when the sample had no star pattern. */
     val alignFrameNs: Long,
-    /** Grade plus, when [encodeIncluded] is true, one encoded video frame. */
+    /** Time between video frames: the slower of grade and, when [encodeIncluded] is true, encode. */
     val timelapseFrameNs: Long,
     val encodeIncluded: Boolean = false,
     val minFrameDurationNs: Long = 0,
     val stallDurationNs: Long = 0,
     val lastCaptureIntervalNs: Long? = null,
     val notes: List<String> = emptyList(),
-    /** Detect, align, stack, and crisp grade together, as one capture frame. */
+    /** Time between frames the full path holds with star find, stack, grade, and encode overlapping. */
     val fullFrameNs: Long = 0,
-    /** Coarse lock, integer stack, and the cheaper grade. */
+    /** The same for the light star lock. */
     val safeFrameNs: Long = 0,
     /** Shortest shutter that can keep the full path. */
     val minFullShutterNs: Long = 0,
     /** Shortest shutter that can keep the light path. */
     val minSafeShutterNs: Long = 0,
+    /** Full-path frame period from 1 s up, where every frame is resampled. */
+    val longFrameNs: Long = 0,
+    /** One rotate of the mean on a shutter under 1 s. */
+    val meanRotateNs: Long = 0,
+    val fullDetectNs: Long = 0,
+    val safeDetectNs: Long = 0,
+    val gradeNs: Long = 0,
+    val encodeNs: Long = 0,
 )
 
 data class SessionSummary(

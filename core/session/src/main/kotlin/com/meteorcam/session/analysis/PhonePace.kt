@@ -30,15 +30,23 @@ fun paceAdvice(
     bufferFrames: Int,
     sensorMinFrameNs: Long?,
     safeCompute: Boolean = true,
+    cameraId: String? = null,
+    rawWidth: Int = 0,
+    rawHeight: Int = 0,
 ): PaceAdvice {
     val cautions = mutableListOf<String>()
     val detail = mutableListOf<String>()
-    if (measured == null) {
-        detail += "This phone has not been timed. Capture does not wait for that test."
+    val timed = measuredFitsCapture(measured, cameraId, rawWidth, rawHeight)
+    if (timed == null) {
+        detail += if (measured != null) {
+            "The saved phone timing is for another lens or RAW size. Capture does not wait for a new test."
+        } else {
+            "This phone has not been timed. Capture does not wait for that test."
+        }
     } else {
-        detail += rateLine(measured)
-        measured.notes.forEach { detail += it }
-        val last = measured.lastCaptureIntervalNs
+        detail += rateLine(timed)
+        timed.notes.forEach { detail += it }
+        val last = timed.lastCaptureIntervalNs
         if (last != null && last > 0L) {
             detail += "The last capture spaced frames about every ${formatPace(last)}."
         }
@@ -51,7 +59,7 @@ fun paceAdvice(
         val where = if (isoAuto) "The meter is at ISO $iso" else "ISO $iso is"
         cautions += "$where above this sensor's analog limit of $analogIsoMax. Note only: capture still runs, and the extra gain is digital and a little noisier."
     }
-    val processNs = processNanos(measured, stacking, timelapse)
+    val processNs = processNanos(timed, stacking, timelapse, exposureNs)
     if (processNs != null && processNs > 0L && (stacking || timelapse)) {
         val intervalNs = if (timelapse) intervalSeconds.coerceAtLeast(0) * 1_000_000_000L else 0L
         val gapNs = when {
@@ -73,7 +81,16 @@ fun paceAdvice(
             } else {
                 "this shutter repeats about every ${formatPace(gapNs)}"
             }
-            val route = resolveProcessRoute(safeCompute, exposureNs, measured, stacking, timelapse)
+            val route = resolveProcessRoute(
+                safeCompute,
+                exposureNs,
+                timed,
+                stacking,
+                timelapse,
+                cameraId,
+                rawWidth,
+                rawHeight,
+            )
             if (safeCompute && route.light) {
                 cautions += "$what about ${formatPace(processNs)} per frame, and $pace. " +
                     "Safe compute will use the lighter path for this shutter. " +
@@ -85,7 +102,7 @@ fun paceAdvice(
             }
         }
     }
-    if (cautions.isEmpty() && measured != null) {
+    if (cautions.isEmpty() && timed != null) {
         detail += "These rates are a guide for the shutter. They do not start or stop a capture."
     }
     return PaceAdvice(
@@ -95,8 +112,13 @@ fun paceAdvice(
     )
 }
 
-private fun processNanos(measured: PhoneThroughput?, stacking: Boolean, timelapse: Boolean): Long? {
+private fun processNanos(measured: PhoneThroughput?, stacking: Boolean, timelapse: Boolean, exposureNs: Long?): Long? {
     if (measured == null) return null
+    if (stacking && timelapse && measured.longFrameNs > 0L && exposureNs != null &&
+        !com.meteorcam.session.stack.nearestSkyTurn(exposureNs)
+    ) {
+        return max(measured.fullFrameNs, measured.longFrameNs)
+    }
     if (stacking && timelapse && measured.fullFrameNs > 0L) return measured.fullFrameNs
     if (stacking && !timelapse && measured.alignFrameNs > 0L) return measured.alignFrameNs
     val stack = if (!stacking) {
@@ -107,8 +129,8 @@ private fun processNanos(measured: PhoneThroughput?, stacking: Boolean, timelaps
         measured.stackFrameNs
     }
     val video = if (timelapse) measured.timelapseFrameNs else 0L
-    // Older benchmarks timed the stack and the grade separately. The live path stacks first, then grades.
-    val total = if (measured.schemaVersion >= 2 && stacking && timelapse) stack + video else maxOf(stack, video)
+    // Schemas 2 to 6 added the stack and the grade. The live stages overlap.
+    val total = if (measured.schemaVersion in 2 until PHONE_THROUGHPUT_SCHEMA && stacking && timelapse) stack + video else maxOf(stack, video)
     return total.takeIf { it > 0L }
 }
 
@@ -122,6 +144,7 @@ private fun rateLine(measured: PhoneThroughput): String {
     if (measured.fullFrameNs > 0L) parts += "Full frame ${perSecond(measured.fullFrameNs)}"
     else if (stack > 0L) parts += "Stack ${perSecond(stack)}"
     if (measured.minFullShutterNs > 0L) parts += "Full path from ${formatShutter(measured.minFullShutterNs)}"
+    if (measured.minSafeShutterNs > 0L) parts += "Light path from ${formatShutter(measured.minSafeShutterNs)}"
     if (measured.timelapseFrameNs > 0L) {
         val encoded = if (measured.encodeIncluded) "with encode" else "grade only"
         parts += "Timelapse ${perSecond(measured.timelapseFrameNs)} ($encoded)"

@@ -46,35 +46,95 @@ class AstroSmoothing(private val keep: Float = 0.8f) {
 /**
  * Rolling average over the last few frames of a timelapse, applied before grading.
  * Noise falls by about the square root of [window] while stars barely move across a few short exposures.
+ * A pixel that jumps well above that average is shown as it is, so a one-frame meteor stays bright.
+ * That first jump stays out of the average, so it leaves no trail. A pixel that is still bright
+ * on the next frame is a lasting change, and the average follows it.
  * Used by one thread only, one instance per run.
  */
 class TemporalMean(private val window: Int) {
     private var mean: Array<FloatArray>? = null
     private var seen = 0
+    private var noise = 0f
+    /** One bit per pixel that jumped on the previous frame. */
+    private var jumped = LongArray(0)
 
     /** Replaces the planes with the rolling average that includes them. */
     fun blend(red: FloatArray, green: FloatArray, blue: FloatArray) {
         if (window <= 1) return
-        val planes = arrayOf(red, green, blue)
         val state = mean
         if (state == null || state[0].size != red.size) {
-            mean = Array(3) { planes[it].copyOf() }
+            mean = arrayOf(red.copyOf(), green.copyOf(), blue.copyOf())
+            jumped = LongArray((red.size + 63) / 64)
             seen = 1
+            noise = 0f
             return
         }
         seen += 1
         val weight = 1f / min(seen, window)
-        for (c in 0 until 3) {
-            val m = state[c]
-            val frame = planes[c]
-            parallelRows(m.size) { from, to ->
-                for (i in from until to) {
-                    val next = m[i] + (frame[i] - m[i]) * weight
-                    m[i] = next
-                    frame[i] = next
+        val mr = state[0]
+        val mg = state[1]
+        val mb = state[2]
+        val measured = riseNoise(red, green, blue, mr, mg, mb)
+        noise = if (noise <= 0f) measured else noise * 0.7f + measured * 0.3f
+        // Well clear of ordinary noise at any ISO, so the sky keeps its full smoothing.
+        val floor = max(12f, noise * 10f)
+        val bits = jumped
+        // Split on whole words so two threads never write the same bits.
+        parallelRows(bits.size) { w0, w1 ->
+            val to = min(mg.size, w1 * 64)
+            for (i in w0 * 64 until to) {
+                val pr = mr[i]
+                val pg = mg[i]
+                val pb = mb[i]
+                val dr = red[i] - pr
+                val dg = green[i] - pg
+                val db = blue[i] - pb
+                val rise = 0.25f * dr + 0.5f * dg + 0.25f * db
+                val before = 0.25f * pr + 0.5f * pg + 0.25f * pb
+                val limit = max(floor, before * 0.5f)
+                val word = i ushr 6
+                val bit = 1L shl (i and 63)
+                if (rise > limit) {
+                    if ((bits[word] and bit) != 0L) {
+                        mr[i] = pr + dr * weight
+                        mg[i] = pg + dg * weight
+                        mb[i] = pb + db * weight
+                    } else {
+                        bits[word] = bits[word] or bit
+                    }
+                } else {
+                    if ((bits[word] and bit) != 0L) bits[word] = bits[word] and bit.inv()
+                    val nr = pr + dr * weight
+                    val ng = pg + dg * weight
+                    val nb = pb + db * weight
+                    mr[i] = nr
+                    mg[i] = ng
+                    mb[i] = nb
+                    red[i] = nr
+                    green[i] = ng
+                    blue[i] = nb
                 }
             }
         }
+    }
+
+    /** Typical frame-to-average difference, from a sparse sample. */
+    private fun riseNoise(
+        red: FloatArray, green: FloatArray, blue: FloatArray,
+        mr: FloatArray, mg: FloatArray, mb: FloatArray,
+    ): Float {
+        val step = max(1, red.size / 1024) or 1
+        val sample = FloatArray(red.size / step + 1)
+        var n = 0
+        var i = 0
+        while (i < red.size) {
+            val d = 0.25f * (red[i] - mr[i]) + 0.5f * (green[i] - mg[i]) + 0.25f * (blue[i] - mb[i])
+            sample[n++] = kotlin.math.abs(d)
+            i += step
+        }
+        if (n == 0) return 0f
+        java.util.Arrays.sort(sample, 0, n)
+        return 1.4826f * sample[n / 2]
     }
 }
 
@@ -387,6 +447,7 @@ fun compressStarWings(
         }
     }
     parallelRows(height) { y0, y1 ->
+        val nearby = FloatArray(8)
         for (y in y0 until y1) {
             if (y == 0 || y == height - 1) continue
             val row = y * width
@@ -400,8 +461,8 @@ fun compressStarWings(
                 if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
                 // Pull toward the local sky. The global sky can sit darker than this patch, and
                 // using it left a small dark ring around the star.
-                val localSky = localSkyAround(luma, width, height, x, y, sky)
                 val kept = if (value < 0.40f * peak) {
+                    val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
                     // Compact wing, and the live 0.5 s path: pull only the faint skirt.
                     // A sharp star already falls off here, so its size stays as it is.
                     val compressed = localSky + (value - localSky) * keep
@@ -413,6 +474,7 @@ fun compressStarWings(
                     // first wing, and pull that wider skirt. A compact star never enters this path.
                     if (!wideStarSkirt(luma, width, height, x, y, peak, radius)) continue
                     if (distanceToPeak(luma, width, height, x, y, peak, radius) <= 1.5f) continue
+                    val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
                     if (value <= localSky) continue
                     val compressed = localSky + (value - localSky) * 0.40f
                     if (compressed < localSky) localSky else compressed
@@ -464,6 +526,7 @@ fun compressStarWings(
         }
     }
     parallelRows(height) { y0, y1 ->
+        val nearby = FloatArray(8)
         for (y in y0 until y1) {
             if (y == 0 || y == height - 1) continue
             val row = y * width
@@ -472,7 +535,7 @@ fun compressStarWings(
                 if (localMax[i] < starFloor) continue
                 val value = luma[i]
                 if (value >= 0.40f * localMax[i]) continue
-                val localSky = localSkyAround(luma, width, height, x, y, sky)
+                val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
                 if (value >= localSky) continue
                 // Ordinary sky noise sits a little below the median. Lifting every such pixel
                 // painted a bright disk around the star. Only a clear dark pit is filled.
@@ -489,7 +552,14 @@ fun compressStarWings(
     }
 }
 
-/** Nearby sky. A dark noise pixel is ignored, and a neighbour that is itself a star is left out. */
+private val LOCAL_SKY_DX = intArrayOf(-12, 12, 0, 0, -12, 12, -12, 12)
+private val LOCAL_SKY_DY = intArrayOf(0, 0, -12, 12, -12, -12, 12, 12)
+
+/**
+ * Nearby sky. A dark noise pixel is ignored, and a neighbour that is itself a star is left out.
+ * A bright star still lifts the pixels a few steps out, so the sky is measured 12 pixels away.
+ * [samples] holds 8 values and belongs to the calling thread.
+ */
 private fun localSkyAround(
     luma: FloatArray,
     width: Int,
@@ -497,35 +567,25 @@ private fun localSkyAround(
     x: Int,
     y: Int,
     sky: Float,
+    samples: FloatArray,
 ): Float {
-    val samples = FloatArray(8)
     var found = 0
-    // A bright star still lifts the pixels a few steps out. Measure the sky farther away
-    // so that wing is not treated as the local sky and left as a glow.
-    val reach = 12
-    val offsets = intArrayOf(
-        x - reach, y,
-        x + reach, y,
-        x, y - reach,
-        x, y + reach,
-        x - reach, y - reach,
-        x + reach, y - reach,
-        x - reach, y + reach,
-        x + reach, y + reach,
-    )
     val starCut = sky + max(4f, sky * 0.20f)
-    var i = 0
-    while (i < offsets.size) {
-        val sx = offsets[i]
-        val sy = offsets[i + 1]
-        i += 2
-        if (sx !in 0 until width || sy !in 0 until height) continue
+    for (k in 0 until 8) {
+        val sx = x + LOCAL_SKY_DX[k]
+        val sy = y + LOCAL_SKY_DY[k]
+        if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue
         val value = luma[sy * width + sx]
         if (value > starCut) continue
-        samples[found++] = value
+        var at = found
+        while (at > 0 && samples[at - 1] > value) {
+            samples[at] = samples[at - 1]
+            at -= 1
+        }
+        samples[at] = value
+        found += 1
     }
     if (found == 0) return sky
-    java.util.Arrays.sort(samples, 0, found)
     return max(sky, samples[found / 2])
 }
 
@@ -632,6 +692,7 @@ fun sharpenStarPixels(pixels: IntArray, width: Int, height: Int, amount: Float =
     val starFloor = sky + 6f * sigma
     val copy = pixels.copyOf()
     parallelRows(height) { y0, y1 ->
+        val nearby = FloatArray(8)
         for (y in y0 until y1) {
             if (y == 0 || y == height - 1) continue
             val row = y * width

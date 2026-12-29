@@ -88,7 +88,7 @@ Darks are stored with the lens key, size, ISO, and exposure. `resolveDark` takes
 
 ## Post-processing threads
 
-`StackWorker` takes frames from `RawFrameBuffer` in order. Each frame goes to the stack (row-parallel accumulate) and, if a timelapse is on, to `TimelapsePipeline`: a grade thread and an encode thread joined by bounded FIFO queues, so order is kept and the stages overlap. If the video queue is busy, the stack still takes the frame and the video is offered that frame again before the RAW copy is released. A frame is left out of the video only when both tries find no room. `finish` drains both stages before the encoder is finalized. The first kept frame primes the grade and is left out of the clip.
+Capture copies each RAW frame once, offers that copy to `TimelapsePipeline` without waiting, then offers it to the stack queue. A full stack queue leaves the frame out of the stack and can still keep it in the video. `StackWorker` takes stack frames from `RawFrameBuffer` in order and accumulates them on the CPU. The video path is a grade thread and an encode thread joined by bounded FIFO queues, so order is kept and the stages overlap. A frame is left out of the video only when the video queue has no room. `finish` drains both stages before the encoder is finalized. The first kept frame primes the grade and is also encoded.
 
 ## Grading and adaptive UI
 

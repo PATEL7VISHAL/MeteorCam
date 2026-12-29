@@ -1092,6 +1092,25 @@ class StackMathTest {
     }
 
     @Test
+    fun benchmarkFieldLocksWithBothStarFinders() {
+        val width = 1024
+        val height = 768
+        val field = benchmarkField(width, height)
+        val dark = com.meteorcam.session.stack.packDark(FloatArray(width * height) { 64f })
+        for (refine in listOf(true, false)) {
+            val stack = RunningStack(width, height, nearestTurn = true, refineStars = refine)
+            val stars = stack.detectFrame(field, dark)
+            assertTrue("refine=$refine found ${stars.size}", stars.size >= 8)
+            stack.add(field, dark, align = true, detectedStars = stars)
+            assertTrue(stack.hasStarLock)
+            stack.add(field, dark, align = true, detectedStars = stars.map { it.copy(x = it.x + 2f) })
+            assertEquals(0, stack.motionEvents)
+            assertTrue(stack.measureFrameResampleNs(field, dark) > 0L)
+            stack.releaseWorkingBuffers()
+        }
+    }
+
+    @Test
     fun aCoveredDarkStaysNearTheBlackLevel() {
         val covered = FloatArray(64) { 66f + (it % 3) }
         val leaked = FloatArray(64) { 120f }
@@ -1400,5 +1419,37 @@ class StackMathTest {
             }
         }
         return samples
+    }
+
+    @Test
+    fun temporalMeanKeepsASuddenMeteorAndLeavesTheSkySmoothed() {
+        val temporal = com.meteorcam.session.stack.TemporalMean(6)
+        val sky = FloatArray(16) { 20f }
+        temporal.blend(sky.copyOf(), sky.copyOf(), sky.copyOf())
+        val red = FloatArray(16) { 20f }
+        val green = FloatArray(16) { 20f }
+        val blue = FloatArray(16) { 20f }
+        red[7] = 180f
+        green[7] = 180f
+        blue[7] = 180f
+        temporal.blend(red, green, blue)
+        assertEquals(180f, green[7], 0.01f)
+        assertTrue("sky ${green[0]}", green[0] in 19f..21f)
+        val later = FloatArray(16) { 20f }
+        temporal.blend(later.copyOf(), later, later.copyOf())
+        assertEquals(20f, later[7], 0.5f)
+    }
+
+    @Test
+    fun temporalMeanFollowsALastingBrightening() {
+        val temporal = com.meteorcam.session.stack.TemporalMean(6)
+        fun frame(v: Float) = FloatArray(16) { 20f }.also { it[7] = v }
+        temporal.blend(frame(20f), frame(20f), frame(20f))
+        repeat(20) { temporal.blend(frame(180f), frame(180f), frame(180f)) }
+        val after = frame(180f)
+        temporal.blend(after, frame(180f), frame(180f))
+        val back = frame(20f)
+        temporal.blend(back, frame(20f), frame(20f))
+        assertTrue("average ${back[7]}", back[7] > 100f)
     }
 }
