@@ -853,32 +853,7 @@ class RunningStack(
         val skip = if (dark != null) hotPixels(dark) else null
         val skipBits = skip?.bits
         parallelStackRows(height) { from, to ->
-            for (y in from until to) {
-                val sourceY = y + dy
-                if (sourceY !in 0 until height) continue
-                val destinationRow = y * width
-                val sourceRow = sourceY * width + dx
-                if (dark == null) {
-                    for (x in xStart until xEnd) {
-                        val destination = destinationRow + x
-                        val value = (samples[sourceRow + x].toInt() and 0xFFFF).toFloat()
-                        val next = bump(destination)
-                        val previous = mean[destination]
-                        mean[destination] = previous + (value - previous) / next.toFloat()
-                    }
-                } else {
-                    for (x in xStart until xEnd) {
-                        val source = sourceRow + x
-                        if (skipBits != null && ((skipBits[source ushr 6] ushr (source and 63)) and 1L) != 0L) continue
-                        val destination = destinationRow + x
-                        val value = (samples[source].toInt() and 0xFFFF).toFloat() -
-                            ((dark[source].toInt() and 0xFFFF) / DARK_FRAC_SCALE)
-                        val next = bump(destination)
-                        val previous = mean[destination]
-                        mean[destination] = previous + (value - previous) / next.toFloat()
-                    }
-                }
-            }
+            FrameLoops.accumulate(samples, dark, skipBits, mean, count, width, height, from, to, dx, dy)
         }
     }
 
@@ -1103,39 +1078,12 @@ fun detectStars(
     if (binsWide < 3 || binsHigh < 3) return emptyList()
     val binCount = binsWide * binsHigh
     val bins = binsOut?.takeIf { it.size == binCount } ?: IntArray(binCount)
-    bins.fill(0)
-    val usedWidth = binsWide * bin
     val darkSamples = if (dark != null && dark.size >= samples.size) dark else null
     val hotBits = hot?.bits
     parallelRows(binsHigh, workers) { fromBin, toBin ->
-        for (binY in fromBin until toBin) {
-            for (y in binY * bin until binY * bin + bin) {
-                val row = y * width
-                val binRow = binY * binsWide
-                var x = 0
-                var binX = 0
-                while (x < usedWidth) {
-                    var sum = 0
-                    val end = x + bin
-                    while (x < end) {
-                        val index = row + x
-                        val blocked = hotBits != null &&
-                            ((hotBits[index ushr 6] ushr (index and 63)) and 1L) != 0L
-                        if (!blocked) {
-                            var light = samples[index].toInt() and 0xFFFF
-                            if (darkSamples != null) {
-                                light -= ((darkSamples[index].toInt() and 0xFFFF) / DARK_FRAC_SCALE).toInt()
-                            }
-                            if (light > 0) sum += light
-                        }
-                        x += 1
-                    }
-                    bins[binRow + binX] += sum
-                    binX += 1
-                }
-            }
-        }
+        FrameLoops.starBins(samples, darkSamples, hotBits, bins, width, bin, binsWide, fromBin, toBin)
     }
+    if (!refine) return lightStars(samples, width, height, bin, bins, binsWide, binsHigh, darkSamples, hot)
     val scratch = scratchOut?.takeIf { it.size == bins.size } ?: IntArray(bins.size)
     val threshold = starBinThreshold(bins, scratch) ?: return emptyList()
     val localScratch = IntArray(49)
@@ -1157,17 +1105,57 @@ fun detectStars(
                 }
                 if (!brightest) break
             }
-            if (brightest && (!refine || standsOutLocally(bins, binsWide, binsHigh, binX, binY, value, localScratch))) {
+            if (brightest && standsOutLocally(bins, binsWide, binsHigh, binX, binY, value, localScratch)) {
                 val coarseX = binX * bin + bin / 2
                 val coarseY = binY * bin + bin / 2
-                if (!refine) {
-                    val cheap = cheapRefineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
-                    if (cheap != null) peaks += cheap
-                } else {
-                    val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
-                    if (refined != null) peaks += refined
-                }
+                val refined = refineStar(samples, width, height, coarseX, coarseY, value, darkSamples, hot)
+                if (refined != null) peaks += refined
             }
+        }
+    }
+    return keepSpreadStars(peaks, width, height)
+}
+
+/**
+ * Light-path star finder. A noisy frame has tens of thousands of local maxima and only 48 stars
+ * are kept, so this ranks each maximum by how far it rises above the bins around it and measures
+ * a centroid only for the strongest few in each part of the frame. Ranking by local rise keeps a
+ * bright corner or a sky gradient from taking every place.
+ */
+private fun lightStars(
+    samples: ShortArray,
+    width: Int,
+    height: Int,
+    bin: Int,
+    bins: IntArray,
+    binsWide: Int,
+    binsHigh: Int,
+    dark: ShortArray?,
+    hot: HotMask?,
+): List<Star> {
+    val columns = 6
+    val rows = 4
+    val perCell = 12
+    val keys = LongArray(columns * rows * perCell)
+    FrameLoops.lightCandidates(bins, binsWide, binsHigh, keys, columns, rows, perCell)
+    // Only these few candidates pay for the local noise check and the centroid.
+    val peaks = ArrayList<Star>(columns * rows * 6)
+    val local = IntArray(49)
+    for (c in 0 until columns * rows) {
+        var taken = 0
+        for (k in 0 until perCell) {
+            val key = keys[c * perCell + k]
+            if (key == 0L || taken >= 6) break
+            val i = (0xFFFFFFFFL - (key and 0xFFFFFFFFL)).toInt()
+            val binX = i % binsWide
+            val binY = i / binsWide
+            val v = bins[i]
+            if (!standsOutLocally(bins, binsWide, binsHigh, binX, binY, v, local)) continue
+            val star = cheapRefineStar(samples, width, height, binX * bin + bin / 2, binY * bin + bin / 2, v, dark, hot)
+                ?: continue
+            // Rank by local rise, matching the order the candidates were chosen in.
+            peaks += star.copy(score = (key ushr 32).toInt())
+            taken += 1
         }
     }
     return keepSpreadStars(peaks, width, height)

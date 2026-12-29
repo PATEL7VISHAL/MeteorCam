@@ -298,7 +298,20 @@ internal fun binnedFramePixels(
     val blue = reuse?.blue ?: FloatArray(binWidth * binHeight)
     val rggb = phase[0] == 0 && phase[1] == 1 && phase[2] == 1 && phase[3] == 2
     val scale = levelScale
-    parallelRows(binHeight) { from, to ->
+    val redAt = phase.indexOf(0)
+    val blueAt = phase.indexOf(2)
+    val green0At = phase.indexOf(1)
+    val green1At = phase.lastIndexOf(1)
+    if (redAt >= 0 && blueAt >= 0 && green0At >= 0 && green1At != green0At) {
+        fun offset(k: Int) = (k shr 1) * width + (k and 1)
+        parallelRows(binHeight) { from, to ->
+            com.meteorcam.session.stack.FrameLoops.binBayer(
+                samples, master, blackLevel, scale, width,
+                offset(redAt), offset(green0At), offset(green1At), offset(blueAt),
+                red, green, blue, from, to,
+            )
+        }
+    } else parallelRows(binHeight) { from, to ->
         for (oy in from until to) {
             val row = oy * 2 * width
             val nextRow = row + width

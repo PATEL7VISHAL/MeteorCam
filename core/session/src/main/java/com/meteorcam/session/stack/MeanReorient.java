@@ -11,6 +11,12 @@ package com.meteorcam.session.stack;
 final class MeanReorient {
     private MeanReorient() {}
 
+    /** Nearest sample of the same Bayer colour. The offset keeps the cast above zero near the edge. */
+    private static int sameColour(float sample, int parity) {
+        float shifted = (sample - parity) * 0.5f + 64.5f;
+        return ((((int) shifted) - 64) << 1) + parity;
+    }
+
     static void copyNearestStrip(
         float[] srcMean,
         short[] srcCount,
@@ -46,10 +52,8 @@ final class MeanReorient {
                 float sampleY = sourceY;
                 sourceX += cosA;
                 sourceY += sinA;
-                int nearestX = (int) Math.rint(sampleX);
-                int nearestY = (int) Math.rint(sampleY);
-                if ((nearestX & 1) != (x & 1)) nearestX += sampleX >= nearestX ? 1 : -1;
-                if ((nearestY & 1) != yParity) nearestY += sampleY >= nearestY ? 1 : -1;
+                int nearestX = sameColour(sampleX, x & 1);
+                int nearestY = sameColour(sampleY, yParity);
                 int destination = destinationRow + x;
                 if (nearestX < 0 || nearestY < 0 || nearestX > maxX || nearestY > maxY) {
                     dstMean[destination] = 0f;
@@ -99,10 +103,8 @@ final class MeanReorient {
                 float sampleY = sourceY;
                 sourceX += cosA;
                 sourceY += sinA;
-                int nearestX = (int) Math.rint(sampleX);
-                int nearestY = (int) Math.rint(sampleY);
-                if ((nearestX & 1) != (x & 1)) nearestX += sampleX >= nearestX ? 1 : -1;
-                if ((nearestY & 1) != yParity) nearestY += sampleY >= nearestY ? 1 : -1;
+                int nearestX = sameColour(sampleX, x & 1);
+                int nearestY = sameColour(sampleY, yParity);
                 int destination = destinationRow + x;
                 if (nearestX < 0 || nearestY < 0 || nearestX > maxX || nearestY > maxY) {
                     dstMean[destination] = 0f;

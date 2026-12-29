@@ -2,6 +2,7 @@
 
 ## 0.0.50-beta
 
+- The light path measures only the strongest star candidates, and the per-frame pixel loops for stacking and video run faster.
 - The phone benchmark times overlapping stages together on a realistic noisy sky and spreads the occasional mean rotate across frames. Saved results are measured again.
 - The video takes each RAW frame as soon as it is copied. A full stack queue no longer drops that frame from the timelapse. A sudden bright meteor is kept in its own frame instead of being averaged into the neighbours.
 - The live grade reuses the star-wing buffers, star detection reuses its bin arrays, and the saved phone timing is used only for the same lens and RAW size.

@@ -4,7 +4,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 
 /** Bumped whenever the benchmark measures differently. Older saved results are measured again. */
-const val PHONE_THROUGHPUT_SCHEMA = 7
+const val PHONE_THROUGHPUT_SCHEMA = 8
 
 /** Headroom over the measured frame period for heat, the camera, and a busier sky. */
 const val PACE_MARGIN = 1.15

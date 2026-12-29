@@ -1111,6 +1111,33 @@ class StackMathTest {
     }
 
     @Test
+    fun theLightStarLockFollowsDriftUnderNoiseAndAGradient() {
+        val width = 1280
+        val height = 960
+        val random = java.util.Random(5)
+        val stars = List(40) { Triple(100 + random.nextInt(1080), 100 + random.nextInt(760), 60 + random.nextInt(200)) }
+        fun frame(dx: Int, dy: Int): ShortArray {
+            val f = ShortArray(width * height) { i -> (70 + 20.0 * (i / width) / height + random.nextGaussian() * 3).toInt().toShort() }
+            for ((sx, sy, peak) in stars) for (oy in -2..2) for (ox in -2..2) {
+                val i = (sy + dy + oy) * width + sx + dx + ox
+                f[i] = (f[i] + peak * kotlin.math.exp(-(ox * ox + oy * oy) / 2.0)).toInt().toShort()
+            }
+            return f
+        }
+        val dark = com.meteorcam.session.stack.packDark(FloatArray(width * height) { 64f })
+        val stack = RunningStack(width, height, nearestTurn = true, refineStars = false)
+        val first = frame(0, 0)
+        val found = stack.detectFrame(first, dark)
+        val real = found.count { c -> stars.any { (x, y, _) -> kotlin.math.abs(c.x - x) < 2f && kotlin.math.abs(c.y - y) < 2f } }
+        assertTrue("real stars $real of ${found.size}", real >= 30)
+        stack.add(first, dark, align = true, detectedStars = found)
+        val moved = stack.add(frame(6, 4), dark, align = true)
+        assertEquals(6, moved.shiftX)
+        assertEquals(4, moved.shiftY)
+        stack.releaseWorkingBuffers()
+    }
+
+    @Test
     fun aCoveredDarkStaysNearTheBlackLevel() {
         val covered = FloatArray(64) { 66f + (it % 3) }
         val leaked = FloatArray(64) { 120f }

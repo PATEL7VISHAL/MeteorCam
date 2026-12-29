@@ -81,40 +81,7 @@ class TemporalMean(private val window: Int) {
         val bits = jumped
         // Split on whole words so two threads never write the same bits.
         parallelRows(bits.size) { w0, w1 ->
-            val to = min(mg.size, w1 * 64)
-            for (i in w0 * 64 until to) {
-                val pr = mr[i]
-                val pg = mg[i]
-                val pb = mb[i]
-                val dr = red[i] - pr
-                val dg = green[i] - pg
-                val db = blue[i] - pb
-                val rise = 0.25f * dr + 0.5f * dg + 0.25f * db
-                val before = 0.25f * pr + 0.5f * pg + 0.25f * pb
-                val limit = max(floor, before * 0.5f)
-                val word = i ushr 6
-                val bit = 1L shl (i and 63)
-                if (rise > limit) {
-                    if ((bits[word] and bit) != 0L) {
-                        mr[i] = pr + dr * weight
-                        mg[i] = pg + dg * weight
-                        mb[i] = pb + db * weight
-                    } else {
-                        bits[word] = bits[word] or bit
-                    }
-                } else {
-                    if ((bits[word] and bit) != 0L) bits[word] = bits[word] and bit.inv()
-                    val nr = pr + dr * weight
-                    val ng = pg + dg * weight
-                    val nb = pb + db * weight
-                    mr[i] = nr
-                    mg[i] = ng
-                    mb[i] = nb
-                    red[i] = nr
-                    green[i] = ng
-                    blue[i] = nb
-                }
-            }
+            FrameLoops.temporalBlend(red, green, blue, mr, mg, mb, bits, w0 * 64, min(mg.size, w1 * 64), weight, floor)
         }
     }
 
@@ -406,9 +373,7 @@ fun compressStarWings(
     val across = reuse?.scratch ?: FloatArray(size)
     val localMax = reuse?.wide ?: FloatArray(size)
     parallelRows(height) { y0, y1 ->
-        for (i in y0 * width until y1 * width) {
-            luma[i] = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
-        }
+        FrameLoops.luma(red, green, blue, luma, y0 * width, y1 * width)
     }
     val sky = sampledSky(luma, width, height)
     val sigma = sampledSigma(luma, width, height, sky)
@@ -417,32 +382,38 @@ fun compressStarWings(
     // The still can spend a wider pull. The live 0.5 s grade keeps the shorter radius.
     val radius = if (liftSkirt) 6 else 4
     val keep = if (liftSkirt) 0.22f else 0.40f
-    parallelRows(height) { y0, y1 ->
-        for (y in y0 until y1) {
-            val row = y * width
-            for (x in 0 until width) {
-                var peak = luma[row + x]
-                val x0 = max(0, x - radius)
-                val x1 = min(width - 1, x + radius)
-                for (xx in x0..x1) {
-                    val value = luma[row + xx]
-                    if (value > peak) peak = value
+    // On a night frame only a few pixels are bright enough to count as a star, so their reach is
+    // marked directly. A frame full of bright pixels keeps the two-pass scan.
+    if (luma.size == size && FrameLoops.countAtLeast(luma, starFloor, size / 500) <= size / 500) {
+        FrameLoops.sparseMax(luma, localMax, width, height, radius, starFloor)
+    } else {
+        parallelRows(height) { y0, y1 ->
+            for (y in y0 until y1) {
+                val row = y * width
+                for (x in 0 until width) {
+                    var peak = luma[row + x]
+                    val x0 = max(0, x - radius)
+                    val x1 = min(width - 1, x + radius)
+                    for (xx in x0..x1) {
+                        val value = luma[row + xx]
+                        if (value > peak) peak = value
+                    }
+                    across[row + x] = peak
                 }
-                across[row + x] = peak
             }
         }
-    }
-    parallelRows(height) { y0, y1 ->
-        for (y in y0 until y1) {
-            val y0r = max(0, y - radius)
-            val y1r = min(height - 1, y + radius)
-            for (x in 0 until width) {
-                var peak = across[y * width + x]
-                for (yy in y0r..y1r) {
-                    val value = across[yy * width + x]
-                    if (value > peak) peak = value
+        parallelRows(height) { y0, y1 ->
+            for (y in y0 until y1) {
+                val y0r = max(0, y - radius)
+                val y1r = min(height - 1, y + radius)
+                for (x in 0 until width) {
+                    var peak = across[y * width + x]
+                    for (yy in y0r..y1r) {
+                        val value = across[yy * width + x]
+                        if (value > peak) peak = value
+                    }
+                    localMax[y * width + x] = peak
                 }
-                localMax[y * width + x] = peak
             }
         }
     }
@@ -491,9 +462,7 @@ fun compressStarWings(
     // A dark noise pixel beside the skirt is left alone by the compress, and it reads as a small
     // dark spot around the star. Lift those skirt pixels back to the local sky.
     parallelRows(height) { y0, y1 ->
-        for (i in y0 * width until y1 * width) {
-            luma[i] = 0.25f * red[i] + 0.5f * green[i] + 0.25f * blue[i]
-        }
+        FrameLoops.luma(red, green, blue, luma, y0 * width, y1 * width)
     }
     val liftRadius = 7
     parallelRows(height) { y0, y1 ->

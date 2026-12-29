@@ -47,9 +47,9 @@ sealed class ProbeOutcome {
  * itself is not opened. The whole pass is meant to finish in about 20 seconds.
  */
 object PhoneProbe {
-    private const val MAX_PAIRS = 5
-    private const val MIN_PAIRS = 3
-    private const val RUN_BUDGET_NS = 8_000_000_000L
+    private const val MAX_FRAMES = 4
+    private const val MIN_FRAMES = 3
+    private const val RUN_BUDGET_NS = 2_000_000_000L
 
     fun measure(
         context: Context,
@@ -77,11 +77,19 @@ object PhoneProbe {
             val stack = RunningStack(width, height, applyRotation = true, nearestTurn = true, refineStars = true)
             val rig = Rig(context, camera, field, dark, stack, levelScale)
             val timed: Run
+            val light: Run
             try {
                 stack.prepare(dark)
                 rig.start()
-                onStatus("Timing star find, stack, and video together…")
-                timed = rig.run()
+                onStatus("Timing the full and light capture paths…")
+                rig.warmUp()
+                // Swapped order in the second round, so warm-up and heat affect both paths alike.
+                val full1 = rig.run(refine = true)
+                val light1 = rig.run(refine = false)
+                val light2 = rig.run(refine = false)
+                val full2 = rig.run(refine = true)
+                timed = full1 + full2
+                light = light1 + light2
             } finally {
                 rig.stop()
             }
@@ -103,8 +111,15 @@ object PhoneProbe {
                 captureReservedBytes(width, height, stacking = true, dark = true, timelapse = true),
                 Runtime.getRuntime().maxMemory(),
             )
-            val fullStages = PathStages(median(timed.full), median(timed.add), median(timed.grade), median(timed.encode))
-            val safeStages = fullStages.copy(detectNs = median(timed.safe))
+            // Only the star finder differs between the paths. The other stages run the same code,
+            // so both paths share one estimate of them. The light path keeps its own figure when
+            // that is higher, because its stages start closer together and share the processor.
+            val shared = (timed + light).stages()
+            val own = light.stages()
+            val fullStages = shared.copy(detectNs = median(timed.detect))
+            val safeStages = PathStages(
+                own.detectNs, maxOf(shared.addNs, own.addNs), maxOf(shared.gradeNs, own.gradeNs), maxOf(shared.encodeNs, own.encodeNs),
+            )
             val fullNs = framePeriodNs(fullStages, rotateNs, every).coerceAtLeast(1L)
             val safeNs = framePeriodNs(safeStages, rotateNs, every).coerceAtLeast(1L)
             val longNs = longShutterPeriodNs(fullStages, resampleNs)
@@ -132,7 +147,8 @@ object PhoneProbe {
             notes += "The full path needs a shutter of at least ${ms(fullMin)} ms. " +
                 "The light path needs at least ${ms(safeMin)} ms."
             notes += "Star find ${ms(fullStages.detectNs)} ms full, ${ms(safeStages.detectNs)} ms light. " +
-                "Stack ${ms(fullStages.addNs)} ms. Grade ${ms(fullStages.gradeNs)} ms. Encode ${ms(fullStages.encodeNs)} ms."
+                "Stack ${ms(shared.addNs)} ms. Grade ${ms(shared.gradeNs)} ms full, ${ms(safeStages.gradeNs)} ms light. " +
+                "Encode ${ms(shared.encodeNs)} ms."
             if (rotateNs > 0L) {
                 notes += "Under 1 s the mean is rotated about every ${every / 1_000_000_000L} s, and one rotate took ${ms(rotateNs)} ms."
             }
@@ -146,7 +162,7 @@ object PhoneProbe {
                 "MeteorCam",
                 "benchmark ready in ${ms(System.nanoTime() - began)} ms full=${ms(fullNs)} safe=${ms(safeNs)} " +
                     "minFull=${ms(fullMin)} minSafe=${ms(safeMin)} rotate=${ms(rotateNs)} resample=${ms(resampleNs)} " +
-                    "full=${timed.full.map(::ms)} safe=${timed.safe.map(::ms)} add=${timed.add.map(::ms)} grade=${timed.grade.map(::ms)}",
+                    "full ${timed.brief()} | light ${light.brief()}",
             )
             ProbeOutcome.Measured(
                 PhoneThroughput(
@@ -185,13 +201,16 @@ object PhoneProbe {
     private fun ms(nanos: Long) = nanos / 1_000_000L
 
     private class Run(
-        val full: List<Long>,
-        val safe: List<Long>,
+        val detect: List<Long>,
         val add: List<Long>,
         val grade: List<Long>,
         val encode: List<Long>,
         val locked: Boolean,
-    )
+    ) {
+        operator fun plus(o: Run) = Run(detect + o.detect, add + o.add, grade + o.grade, encode + o.encode, locked && o.locked)
+        fun stages() = PathStages(median(detect), median(add), median(grade), median(encode))
+        fun brief() = "detect=${detect.map(::ms)} add=${add.map(::ms)} grade=${grade.map(::ms)} encode=${encode.map(::ms)}"
+    }
 
     private fun median(values: List<Long>): Long {
         if (values.isEmpty()) return 0L
@@ -222,8 +241,9 @@ object PhoneProbe {
         private val workspace = TimelapseWorkspace(width / 2, height / 2)
         private val smoothing = AstroSmoothing()
         private val temporal = TemporalMean(6)
-        private val fullDetect = Samples()
-        private val safeDetect = Samples()
+        private val detect = Samples()
+        private var anchor: List<Star> = emptyList()
+        private var index = 0
         private val add = Samples()
         private val grade = Samples()
         private val encode = Samples()
@@ -289,50 +309,43 @@ object PhoneProbe {
             stackThread.start()
         }
 
-        /**
-         * Feeds frames to the stack and the video together. The full and light star finders take
-         * turns, so both see the same heat and the same load from the other stages.
-         */
-        fun run(): Run {
-            // The first frames pay for compiling and for opening the encoder.
-            var anchor: List<Star> = emptyList()
-            for (i in 0 until 2) {
-                feed(i) {
-                    val stars = stack.detectFrame(field, dark, refine = i == 0)
-                    if (i == 0) anchor = stars
+        /** The first frames pay for compiling and for opening the encoder. */
+        fun warmUp() {
+            for (i in 0 until 3) {
+                feed(index++) {
+                    val stars = stack.detectFrame(field, dark, refine = i == 1)
+                    if (i == 1 || anchor.size < 3) anchor = stars
                     anchor
                 }
             }
-            drain(stackRoom)
-            drain(videoRoom)
-            check()
-            val fullFound = anchor.size >= 3
-            if (!fullFound) {
-                anchor = stack.detectFrame(field, dark, refine = false)
-                stack.add(field, dark, align = true, detectedStars = anchor)
-            }
-            listOf(add, grade, encode).forEach { it.take() }
+            settle()
+        }
+
+        /**
+         * Feeds frames to the stack and the video together, using one star finder for the run.
+         */
+        fun run(refine: Boolean): Run {
+            listOf(detect, add, grade, encode).forEach { it.take() }
             val began = System.nanoTime()
-            var index = 2
-            var pairs = 0
-            while (pairs < MAX_PAIRS && (pairs < MIN_PAIRS || System.nanoTime() - began < RUN_BUDGET_NS)) {
-                val order = if (pairs % 2 == 0) listOf(true, false) else listOf(false, true)
-                for (refine in order) {
-                    feed(index++) {
-                        val t = System.nanoTime()
-                        val stars = stack.detectFrame(field, dark, refine)
-                        (if (refine) fullDetect else safeDetect).add(System.nanoTime() - t)
-                        // One finder feeds the match, so the lock is not disturbed by switching.
-                        if (refine == fullFound) stars else anchor
-                    }
+            var sent = 0
+            while (sent < MAX_FRAMES && (sent < MIN_FRAMES || System.nanoTime() - began < RUN_BUDGET_NS)) {
+                feed(index++) {
+                    val t = System.nanoTime()
+                    stack.detectFrame(field, dark, refine)
+                    detect.add(System.nanoTime() - t)
+                    // Both runs match the same stars, so switching finders does not disturb the lock.
+                    anchor
                 }
-                pairs += 1
+                sent += 1
             }
+            settle()
+            return Run(detect.take(), add.take(), grade.take(), encode.take(), stack.hasStarLock && stack.motionEvents == 0)
+        }
+
+        private fun settle() {
             drain(stackRoom)
             drain(videoRoom)
             check()
-            return Run(fullDetect.take(), safeDetect.take(), add.take(), grade.take(), encode.take(),
-                fullFound && stack.hasStarLock && stack.motionEvents == 0)
         }
 
         private fun feed(index: Int, find: () -> List<Star>) {

@@ -522,7 +522,7 @@ data class BenchmarkReport(
  */
 @Serializable
 data class PhoneThroughput(
-    val schemaVersion: Int = 7,
+    val schemaVersion: Int = 8,
     val measuredAtEpochMs: Long,
     val cameraId: String,
     val rawWidth: Int,

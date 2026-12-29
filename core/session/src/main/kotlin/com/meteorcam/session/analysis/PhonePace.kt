@@ -130,7 +130,7 @@ private fun processNanos(measured: PhoneThroughput?, stacking: Boolean, timelaps
     }
     val video = if (timelapse) measured.timelapseFrameNs else 0L
     // Schemas 2 to 6 added the stack and the grade. The live stages overlap.
-    val total = if (measured.schemaVersion in 2 until PHONE_THROUGHPUT_SCHEMA && stacking && timelapse) stack + video else maxOf(stack, video)
+    val total = if (measured.schemaVersion in 2..6 && stacking && timelapse) stack + video else maxOf(stack, video)
     return total.takeIf { it > 0L }
 }
 
