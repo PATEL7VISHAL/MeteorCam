@@ -508,6 +508,8 @@ internal fun writeStackPreview(
     darkSubtracted: Boolean = true,
     fullResolution: Boolean = true,
     releaseMean: (() -> Unit)? = null,
+    colorMatrix: List<Int> = emptyList(),
+    forwardMatrix: List<Int> = emptyList(),
 ) {
     if (width < 4 || height < 4 || mean.size < width * height) return
     val bias = if (darkSubtracted) 0f else blackLevel
@@ -515,7 +517,7 @@ internal fun writeStackPreview(
         try {
             writeGradedPreview(
                 store, file, mean, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
-                bin = false, releaseMean = releaseMean,
+                bin = false, releaseMean = releaseMean, colorMatrix = colorMatrix, forwardMatrix = forwardMatrix,
             )
             return
         } catch (_: OutOfMemoryError) {
@@ -530,6 +532,7 @@ internal fun writeStackPreview(
     writeGradedPreview(
         store, file, source, width, height, colorFilter, orientationDegrees, levelScale, crisp, bias,
         bin = true, releaseMean = if (source === mean) releaseMean else null,
+        colorMatrix = colorMatrix, forwardMatrix = forwardMatrix,
     )
 }
 
@@ -546,6 +549,8 @@ private fun writeGradedPreview(
     bias: Float,
     bin: Boolean,
     releaseMean: (() -> Unit)? = null,
+    colorMatrix: List<Int> = emptyList(),
+    forwardMatrix: List<Int> = emptyList(),
 ) {
     val pattern = colorFilter ?: "RGGB"
     val outWidth = if (bin) width / 2 else width
@@ -587,6 +592,8 @@ private fun writeGradedPreview(
             demosaic(mean, width, height, pattern, bias, levelScale, red, green, blue)
             tightenStarCores(red, green, blue, outWidth, outHeight)
         }
+        // Still preview only. The live 0.5 s grade skips this so the queue keeps up.
+        com.meteorcam.session.stack.applySensorColor(red, green, blue, colorMatrix, forwardMatrix)
         releaseMean?.invoke()
         val grade = com.meteorcam.session.stack.AstroGradeWorkspace(outWidth, outHeight)
         pixels = astroGrade(red, green, blue, outWidth, outHeight, crisp = crisp, workspace = grade)
@@ -790,6 +797,6 @@ private fun tightenStarCores(
     }
 }
 
-/** Maps a sensor's white level onto the 10-bit range (Pixel 6a: 1023) that the grading thresholds were tuned for. */
+/** Maps a sensor's white level onto the 10-bit range (1023) that the grading thresholds were tuned for. */
 fun levelScaleFor(whiteLevel: Int?): Float =
     if (whiteLevel == null || whiteLevel <= 1023) 1f else 1023f / whiteLevel

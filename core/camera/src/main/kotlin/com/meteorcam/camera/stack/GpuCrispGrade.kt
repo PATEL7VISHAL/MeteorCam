@@ -476,7 +476,7 @@ void main() {
     float b = blue[i] * uGainB;
     float smoothLuma = 0.25 * r + 0.5 * g + 0.25 * b;
     float damp = (1.0 - 0.72 * skyMix) / max(abs(smoothLuma) + 2.0 * uSigma, 1e-3);
-    float skyWeight = clamp(1.0 - signal / 6.0, 0.0, 1.0);
+    float skyWeight = skyMix * clamp(1.0 - signal / 6.0, 0.0, 1.0);
     float rv = tone * (1.0 + uSat * clamp((r - smoothLuma) * damp, -0.9, 3.0)) * (1.0 + (uTintR - 1.0) * skyWeight);
     float gv = tone * (1.0 + uSat * clamp((g - smoothLuma) * damp, -0.9, 3.0)) * (1.0 + (uTintG - 1.0) * skyWeight);
     float bv = tone * (1.0 + uSat * clamp((b - smoothLuma) * damp, -0.9, 3.0)) * (1.0 + (uTintB - 1.0) * skyWeight);

@@ -621,7 +621,7 @@ class StackMathTest {
         val near = green[cy * width + cx + 1]
         val neighbour = green[cy * width + cx + 6]
         assertTrue("core $core", core > 200f)
-        assertTrue("near wing $near", near in 20f..50f)
+        assertTrue("near wing $near", near in 16f..50f)
         assertTrue("far wing $wing", wing < 22f)
         assertTrue("neighbour star $neighbour", neighbour > 30f)
         assertTrue("core stayed a peak $core vs $near", core > near + 80f)
@@ -707,6 +707,100 @@ class StackMathTest {
         val spotLuma = 0.25f * red[spot] + 0.5f * green[spot] + 0.25f * blue[spot]
         val skyLuma = 0.25f * 18f + 0.5f * 20f + 0.25f * 16f
         assertTrue("dark spot $spotLuma vs local sky $skyLuma", spotLuma >= skyLuma - 0.2f)
+    }
+
+    @Test
+    fun aSkyRingAroundAStarIsNotLiftedIntoAHalo() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 18f }
+        val green = FloatArray(width * height) { 20f }
+        val blue = FloatArray(width * height) { 16f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 70f)
+        put(cx + 3, cy, 28f)
+        // A sky pixel a little under the median, sitting beside the star.
+        put(cx + 5, cy, 18f)
+        com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
+        val ring = cy * width + cx + 5
+        val ringLuma = 0.25f * red[ring] + 0.5f * green[ring] + 0.25f * blue[ring]
+        assertTrue("ring $ringLuma stayed near sky", ringLuma in 17.5f..20.5f)
+    }
+
+    @Test
+    fun aWideStarSkirtIsPulledBackAndTheCoreStaysBright() {
+        val width = 64
+        val height = 48
+        val red = FloatArray(width * height) { 18f }
+        val green = FloatArray(width * height) { 20f }
+        val blue = FloatArray(width * height) { 16f }
+        val cx = 30
+        val cy = 22
+        fun put(x: Int, y: Int, value: Float) {
+            val i = y * width + x
+            red[i] = value
+            green[i] = value
+            blue[i] = value
+        }
+        put(cx, cy, 220f)
+        put(cx + 1, cy, 190f)
+        put(cx + 2, cy, 150f)
+        put(cx + 3, cy, 110f)
+        put(cx + 4, cy, 70f)
+        put(cx + 6, cy, 36f)
+        com.meteorcam.session.stack.compressStarWings(red, green, blue, width, height)
+        val core = green[cy * width + cx]
+        val near = green[cy * width + cx + 1]
+        val mid = green[cy * width + cx + 3]
+        val far = green[cy * width + cx + 4]
+        val neighbour = green[cy * width + cx + 6]
+        assertTrue("core $core", core > 200f)
+        assertTrue("near wing $near", near > 90f)
+        assertTrue("mid skirt $mid", mid < 70f)
+        assertTrue("far skirt $far vs sky 20", far < 40f)
+        assertTrue("neighbour star $neighbour", neighbour > 30f)
+        assertTrue("core stayed a peak $core vs $near", core > near + 20f)
+    }
+
+    @Test
+    fun sensorColorLeavesPlanesWhenTheMatricesAreMissing() {
+        val red = floatArrayOf(0.4f, 0.8f)
+        val green = floatArrayOf(0.5f, 0.7f)
+        val blue = floatArrayOf(0.3f, 0.6f)
+        com.meteorcam.session.stack.applySensorColor(red, green, blue, emptyList(), emptyList())
+        assertEquals(0.4f, red[0], 0.0001f)
+        assertEquals(0.7f, green[1], 0.0001f)
+        assertEquals(0.6f, blue[1], 0.0001f)
+    }
+
+    @Test
+    fun daylightSensorColorKeepsANeutralPixelNearWhite() {
+        val color = listOf(
+            32405, 10000, -15371, 10000, -4985, 10000,
+            -9693, 10000, 18760, 10000, 416, 10000,
+            556, 10000, -2040, 10000, 10572, 10000,
+        )
+        val forward = listOf(
+            4361, 10000, 3851, 10000, 1431, 10000,
+            2225, 10000, 7169, 10000, 606, 10000,
+            139, 10000, 971, 10000, 7141, 10000,
+        )
+        val red = floatArrayOf(1f)
+        val green = floatArrayOf(1f)
+        val blue = floatArrayOf(1f)
+        com.meteorcam.session.stack.applySensorColor(red, green, blue, color, forward)
+        assertEquals(1f, red[0], 0.08f)
+        assertEquals(1f, green[0], 0.08f)
+        assertEquals(1f, blue[0], 0.08f)
+        assertTrue("neutral stayed even ${red[0]} ${green[0]} ${blue[0]}", kotlin.math.abs(red[0] - blue[0]) < 0.08f)
     }
 
     @Test
@@ -979,6 +1073,11 @@ class StackMathTest {
         assertTrue(com.meteorcam.session.stack.heapHeadroomBytes(heap) >= 64L * 1024L * 1024L)
         val liveReserved = 330L * 1024L * 1024L
         assertEquals(3, com.meteorcam.session.stack.safeBufferFrames(3, rawBytes, liveReserved, heap))
+        val pixelReserved = com.meteorcam.session.stack.captureReservedBytes(4032, 3024, true, true, true)
+        assertEquals(3, com.meteorcam.session.stack.safeBufferFrames(3, rawBytes, pixelReserved, heap))
+        val wideRaw = 4096L * 3072L * 2L
+        val wideReserved = com.meteorcam.session.stack.captureReservedBytes(4096, 3072, true, true, true)
+        assertEquals(3, com.meteorcam.session.stack.safeBufferFrames(3, wideRaw, wideReserved, heap))
     }
 
     @Test

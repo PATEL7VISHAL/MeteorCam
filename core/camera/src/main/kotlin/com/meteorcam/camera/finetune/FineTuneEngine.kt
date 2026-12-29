@@ -273,6 +273,8 @@ class FineTuneEngine(
                 levelScale = levelScaleFor(camera?.whiteLevel),
                 blackLevel = blackLevelOf(camera?.blackLevelPattern),
                 darkSubtracted = store.readStackRecord(store.sessionsDir.resolve(sessionId))?.darkSubtracted ?: true,
+                colorMatrix = camera?.daylightColorMatrix?.ifEmpty { camera.colorMatrix }.orEmpty(),
+                forwardMatrix = camera?.forwardMatrix.orEmpty(),
             )
             decodeSampled(tmp.toFile(), 720)
         } catch (_: Exception) {
@@ -307,6 +309,8 @@ class FineTuneEngine(
                 levelScale = levelScaleFor(camera?.whiteLevel),
                 blackLevel = blackLevelOf(camera?.blackLevelPattern),
                 darkSubtracted = store.readStackRecord(store.sessionsDir.resolve(sessionId))?.darkSubtracted ?: true,
+                colorMatrix = camera?.daylightColorMatrix?.ifEmpty { camera.colorMatrix }.orEmpty(),
+                forwardMatrix = camera?.forwardMatrix.orEmpty(),
             )
             java.nio.file.Files.readAllBytes(tmp)
         } catch (_: Exception) {

@@ -60,6 +60,37 @@ fun meanRotateScratchBytes(width: Int): Long {
     return strip + halo
 }
 
+/**
+ * Bytes that stay alive for a capture: the stack, the packed dark, the hot mask, the sky-turn
+ * scratch, and the video buffers. The free heap slice is counted separately, so this total does
+ * not reserve that slice a second time. Width and height are the RAW size used for the stack.
+ */
+fun captureReservedBytes(
+    width: Int,
+    height: Int,
+    stacking: Boolean,
+    dark: Boolean,
+    timelapse: Boolean,
+): Long {
+    if (width <= 0 || height <= 0) return 0L
+    val pixels = width.toLong() * height.toLong()
+    var reserved = 0L
+    if (stacking) reserved += pixels * 6L
+    if (dark) reserved += pixels * 2L
+    if (stacking && dark) reserved += pixels / 8L
+    if (stacking) {
+        val bins = (width / 4).toLong() * (height / 4).toLong()
+        reserved += bins * 8L
+        reserved += meanRotateScratchBytes(width)
+    }
+    if (timelapse) {
+        val binPixels = pixels / 4L
+        // RGB, grade scratch, pixel ring, and the rolling average. GPU storage is off the Java heap.
+        reserved += binPixels * 4L * 14L
+    }
+    return reserved
+}
+
 fun rawSample(sample: Short): Int = sample.toInt() and 0xFFFF
 
 /** Master dark held as 16-bit fixed point with 4 fraction bits. Disk files stay float. */

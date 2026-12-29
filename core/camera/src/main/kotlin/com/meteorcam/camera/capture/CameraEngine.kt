@@ -61,6 +61,7 @@ import com.meteorcam.session.model.StorageSummary
 import com.meteorcam.session.model.UserSettings
 import com.meteorcam.session.report.BenchmarkReportText
 import com.meteorcam.session.analysis.resolveProcessRoute
+import com.meteorcam.session.stack.captureReservedBytes
 import com.meteorcam.session.stack.safeBufferFrames
 import com.meteorcam.session.stack.blackLevelOf
 import com.meteorcam.session.stack.darkLooksCovered
@@ -458,21 +459,13 @@ class CameraEngine(
                 }
             }
             val pixels = outWidth.toLong() * outHeight.toLong()
-            var reservedBytes = 64L * 1024L * 1024L
-            // Mean is float. The per-pixel count is a short.
-            if (useStack) reservedBytes += pixels * 6L
-            if (darkSamples != null) reservedBytes += pixels * 2L
-            if (useStack && darkSamples != null) reservedBytes += pixels / 8L
-            if (useStack) {
-                val bins = (outWidth / 4).toLong() * (outHeight / 4).toLong()
-                reservedBytes += bins * 8L
-                reservedBytes += com.meteorcam.session.stack.meanRotateScratchBytes(outWidth)
-            }
-            if (makeTimelapseFrame != null) {
-                val binPixels = pixels / 4L
-                // RGB, grade scratch, pixel ring, and the rolling average. GPU storage is off the Java heap.
-                reservedBytes += binPixels * 4L * 14L
-            }
+            val reservedBytes = captureReservedBytes(
+                width = outWidth,
+                height = outHeight,
+                stacking = useStack,
+                dark = darkSamples != null,
+                timelapse = makeTimelapseFrame != null,
+            )
             val queueFrames = safeBufferFrames(
                 plan.processBufferFrames,
                 pixels * 2L,
@@ -1014,7 +1007,7 @@ class CameraEngine(
                     darkSubtracted = darkSubtracted,
                     alignmentSkips = worker.alignmentSkips,
                     bufferOverflows = overflows,
-                    previewRevision = 7,
+                    previewRevision = 8,
                     motionEvents = stack.motionEvents,
                     heldFrames = stack.heldFrames,
                 )
@@ -1043,6 +1036,8 @@ class CameraEngine(
                         blackLevel = blackLevelOf(camera.blackLevelPattern),
                         darkSubtracted = darkSubtracted,
                         releaseMean = { stack.releaseMean() },
+                        colorMatrix = camera.daylightColorMatrix.ifEmpty { camera.colorMatrix },
+                        forwardMatrix = camera.forwardMatrix,
                     )
                 } catch (error: OutOfMemoryError) {
                     System.gc()
@@ -1064,6 +1059,8 @@ class CameraEngine(
                             darkSubtracted = darkSubtracted,
                             fullResolution = false,
                             releaseMean = { stack.releaseMean() },
+                            colorMatrix = camera.daylightColorMatrix.ifEmpty { camera.colorMatrix },
+                            forwardMatrix = camera.forwardMatrix,
                         )
                     } catch (retry: Throwable) {
                         notes += "Stack preview was not written: ${retry.message}"

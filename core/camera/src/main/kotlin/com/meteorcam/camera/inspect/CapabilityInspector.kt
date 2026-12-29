@@ -127,7 +127,9 @@ class CapabilityInspector(
             colorFilterArrangement = colorFilterName(chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)),
             whiteLevel = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL),
             blackLevelPattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.toString(),
-            colorMatrix = colorMatrixOf(chars).ifEmpty { base.colorMatrix },
+            colorMatrix = colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1).ifEmpty { base.colorMatrix },
+            daylightColorMatrix = daylightColorMatrixOf(chars).ifEmpty { base.daylightColorMatrix },
+            forwardMatrix = forwardMatrixOf(chars).ifEmpty { base.forwardMatrix },
             exposureTimeMinNs = exposure?.lower ?: base.exposureTimeMinNs,
             exposureTimeMaxNs = exposure?.upper ?: base.exposureTimeMaxNs,
             isoMin = iso?.lower ?: base.isoMin,
@@ -227,7 +229,9 @@ class CapabilityInspector(
             colorFilterArrangement = colorFilterName(chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)),
             whiteLevel = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL),
             blackLevelPattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.toString(),
-            colorMatrix = colorMatrixOf(chars),
+            colorMatrix = colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
+            daylightColorMatrix = daylightColorMatrixOf(chars),
+            forwardMatrix = forwardMatrixOf(chars),
             timestampSource = timestampSourceName(chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)),
             maxFrameDurationNs = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION),
             exposureTimeMinNs = exposure?.lower,
@@ -420,9 +424,12 @@ class CapabilityInspector(
 
     private fun duration(value: Long): Long = if (value < 0) 0 else value
 
-    /** Camera2 ColorMatrix1, stored as numerator and denominator pairs for the DNG writer. */
-    private fun colorMatrixOf(chars: CameraCharacteristics): List<Int> {
-        val transform = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) ?: return emptyList()
+    /** Camera2 colour matrices, stored as numerator and denominator pairs. */
+    private fun colorMatrixOf(
+        chars: CameraCharacteristics,
+        key: CameraCharacteristics.Key<android.hardware.camera2.params.ColorSpaceTransform>,
+    ): List<Int> {
+        val transform = chars.get(key) ?: return emptyList()
         val out = ArrayList<Int>(18)
         for (row in 0 until 3) {
             for (column in 0 until 3) {
@@ -435,4 +442,12 @@ class CapabilityInspector(
         }
         return out
     }
+
+    private fun daylightColorMatrixOf(chars: CameraCharacteristics): List<Int> =
+        colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+            .ifEmpty { colorMatrixOf(chars, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) }
+
+    private fun forwardMatrixOf(chars: CameraCharacteristics): List<Int> =
+        colorMatrixOf(chars, CameraCharacteristics.SENSOR_FORWARD_MATRIX2)
+            .ifEmpty { colorMatrixOf(chars, CameraCharacteristics.SENSOR_FORWARD_MATRIX1) }
 }

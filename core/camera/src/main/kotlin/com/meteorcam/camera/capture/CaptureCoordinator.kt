@@ -337,6 +337,8 @@ class CaptureCoordinator(private val context: Context) {
                     ),
                     blackLevel = com.meteorcam.session.stack.blackLevelOf(camera.blackLevelPattern),
                     darkSubtracted = record.darkSubtracted,
+                    colorMatrix = camera.daylightColorMatrix.ifEmpty { camera.colorMatrix },
+                    forwardMatrix = camera.forwardMatrix,
                 )
             }.isSuccess
             if (!wrote || !java.nio.file.Files.isRegularFile(preview)) continue

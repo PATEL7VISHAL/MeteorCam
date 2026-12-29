@@ -7,6 +7,9 @@
 - The phone benchmark times a short synthetic session on startup and records the full-path and light-path shutter floors.
 - Star wings are pulled toward the local sky, so a brighter patch no longer leaves a small dark ring around the star.
 - The light path keeps a short star centroid, so a 0.5 s lock is less likely to break. The live queue stays at 3 frames when that still leaves the heap slice free. A dark noise pixel beside a star is lifted back to the local sky.
+- The still preview fills only a clear dark pit beside a star, and it measures the local sky farther out, so a bright wing is not left as a glow. Star colour is taken through the phone daylight matrix and a lighter saturation, and the stacked RAW stays linear for a later edit.
+- The still pulls a star skirt by that star’s own falloff, so a wider lens glow is brought back toward the sky and a compact star keeps its short wing.
+- The live queue stays at 3 frames on a 12 MP RAW, including 4096×3072, when that still leaves the heap slice free. The earlier extra reservation counted that slice twice.
 - Photos can fine-tune a saved photo, stacked RAW, or timelapse at Soft, Balanced, or Strong. Soft clears cloud-like sky blotches and keeps compact stars sharp. Balanced lifts the sky a little and clears more grain. Strong makes the smoothest sky and drops small noise dots.
 - Timelapse fine-tune uses a lighter per-frame clean, sequential decode, and a pause when the phone is already warm, so a long clip finishes in less time.
 - Fine-tune of a timelapse shows an estimate before export, then elapsed time and a remaining time that updates once a second.

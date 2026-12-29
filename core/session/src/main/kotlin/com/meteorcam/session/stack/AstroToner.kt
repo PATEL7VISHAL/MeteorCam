@@ -79,7 +79,7 @@ class TemporalMean(private val window: Int) {
 
 private const val CURVE = 0.4f
 private const val PEDESTAL = 0.11f
-private const val SATURATION = 0.8f
+private const val SATURATION = 0.28f
 private val WIDE_PASSES = 2
 private val WIDE_FACTOR = 4
 private val CHROMA_FACTOR = 2
@@ -122,7 +122,8 @@ class AstroGradeWorkspace(val width: Int, val height: Int) {
  * The sky gradient and lens vignetting are measured on a coarse grid and removed, so the whole
  * frame sits on one level. That level is then lifted to a dark blue pedestal instead of being
  * clipped to black, noise below it is compressed softly, colour is blurred more than brightness,
- * and a moderate saturation boost keeps stars colourful. The planes are overwritten.
+ * and a light saturation keeps a hint of star colour without baking a strong cast into the JPEG.
+ * The stacked RAW stays linear, so a later edit can still raise saturation. The planes are overwritten.
  */
 fun astroGrade(
     red: FloatArray,
@@ -209,7 +210,7 @@ fun astroGrade(
                 val b = blue[i] * gainB
                 val smoothLuma = 0.25f * r + 0.5f * g + 0.25f * b
                 val damp = (1f - 0.72f * skyMix) / max(kotlin.math.abs(smoothLuma) + 2f * sigmaUsed, 1e-3f)
-                val skyWeight = (1f - signal / 6f).coerceIn(0f, 1f)
+                val skyWeight = skyMix * (1f - signal / 6f).coerceIn(0f, 1f)
                 val rv = tone * (1f + SATURATION * ((r - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * (1f + (SKY_TINT_R - 1f) * skyWeight)
                 val gv = tone * (1f + SATURATION * ((g - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * (1f + (SKY_TINT_G - 1f) * skyWeight)
                 val bv = tone * (1f + SATURATION * ((b - smoothLuma) * damp).coerceIn(-0.9f, 3f)) * (1f + (SKY_TINT_B - 1f) * skyWeight)
@@ -241,7 +242,7 @@ fun astroGrade(
                 val smoothLuma = 0.25f * r + 0.5f * g + 0.25f * b
                 // Colour offset relative to local brightness, damped where only noise is present.
                 val damp = SKY_CHROMA_KEEP.let { 1f + (it - 1f) * skyMix } / max(kotlin.math.abs(smoothLuma) + 2f * sigmaUsed, 1e-3f)
-                val skyWeight = (1f - signal / 6f).coerceIn(0f, 1f)
+                val skyWeight = skyMix * (1f - signal / 6f).coerceIn(0f, 1f)
                 val tintR = 1f + (SKY_TINT_R - 1f) * skyWeight
                 val tintG = 1f + (SKY_TINT_G - 1f) * skyWeight
                 val tintB = 1f + (SKY_TINT_B - 1f) * skyWeight
@@ -352,7 +353,9 @@ fun compressStarWings(
     val sigma = sampledSigma(luma, width, height, sky)
     val starFloor = sky + 7f * sigma
     val wingFloor = sky + sigma
-    val radius = 4
+    // The still can spend a wider pull. The live 0.5 s grade keeps the shorter radius.
+    val radius = if (liftSkirt) 6 else 4
+    val keep = if (liftSkirt) 0.22f else 0.40f
     parallelRows(height) { y0, y1 ->
         for (y in y0 until y1) {
             val row = y * width
@@ -391,14 +394,28 @@ fun compressStarWings(
                 val peak = localMax[i]
                 if (peak < starFloor) continue
                 val value = luma[i]
-                if (value >= 0.40f * peak || value <= wingFloor) continue
+                if (value <= wingFloor) continue
                 // A nearby faint star is its own peak, so its core stays.
                 if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
                 // Pull toward the local sky. The global sky can sit darker than this patch, and
                 // using it left a small dark ring around the star.
                 val localSky = localSkyAround(luma, width, height, x, y, sky)
-                val compressed = localSky + (value - localSky) * 0.40f
-                val kept = if (compressed < localSky) localSky else compressed
+                val kept = if (!liftSkirt) {
+                    // Live 0.5 s grade: leave the brighter inner wing, and pull only the faint skirt.
+                    if (value >= 0.40f * peak) continue
+                    val compressed = localSky + (value - localSky) * keep
+                    if (compressed < localSky) localSky else compressed
+                } else {
+                    // Still: follow this star's own falloff. A hard cut at 40% of the peak left a
+                    // wide bright disk on a bloomed star. A smooth cloud stays, because its
+                    // neighbourhood max is only a little above the pixel.
+                    if (peak < value + max(6f * sigma, 8f)) continue
+                    if (value >= peak - max(sigma, 1f) || value <= localSky) continue
+                    val span = max(peak - localSky, 1f)
+                    val prominence = ((value - localSky) / span).coerceIn(0f, 1f)
+                    val keepNow = keep + (0.80f - keep) * prominence * prominence
+                    localSky + (value - localSky) * keepNow
+                }
                 val scale = if (value > 1e-3f) kept / value else 1f
                 red[i] *= scale
                 green[i] *= scale
@@ -456,7 +473,13 @@ fun compressStarWings(
                 if (value >= 0.40f * localMax[i]) continue
                 val localSky = localSkyAround(luma, width, height, x, y, sky)
                 if (value >= localSky) continue
-                val scale = if (value > 1e-3f) localSky / value else 1f
+                // Ordinary sky noise sits a little below the median. Lifting every such pixel
+                // painted a bright disk around the star. Only a clear dark pit is filled.
+                val pit = max(sigma, 1f)
+                if (value > localSky - pit) continue
+                val fill = min(localSky, sky + pit)
+                if (value >= fill) continue
+                val scale = if (value > 1e-3f) fill / value else 1f
                 red[i] *= scale
                 green[i] *= scale
                 blue[i] *= scale
@@ -476,7 +499,9 @@ private fun localSkyAround(
 ): Float {
     val samples = FloatArray(8)
     var found = 0
-    val reach = 6
+    // A bright star still lifts the pixels a few steps out. Measure the sky farther away
+    // so that wing is not treated as the local sky and left as a glow.
+    val reach = 12
     val offsets = intArrayOf(
         x - reach, y,
         x + reach, y,
@@ -487,7 +512,7 @@ private fun localSkyAround(
         x - reach, y + reach,
         x + reach, y + reach,
     )
-    val starCut = sky + max(8f, sky * 0.35f)
+    val starCut = sky + max(4f, sky * 0.20f)
     var i = 0
     while (i < offsets.size) {
         val sx = offsets[i]
