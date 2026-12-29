@@ -148,6 +148,10 @@ private val SKY_CHROMA_KEEP = 0.12f
 private val SKY_EDGE = 3.2f
 private const val STAR_SUPPORT = 2.4f
 private const val STRONG_STAR = 10f
+private const val SKY_CEILING = 2f
+private const val GLOW_LIMIT = 0.15f
+private const val GLOW_REACH = 16
+private const val WIDE_CONTRAST = 0.6f
 private const val WHITE_SIGMAS = 60f
 private const val TONE_STEPS = 16f
 
@@ -203,7 +207,7 @@ fun astroGrade(
     // wings are pulled back toward the sky before the grade. Cores and empty sky stay as they are.
     compressStarWings(red, green, blue, width, height, reuse, liftSkirt = !crisp)
     val planes = arrayOf(red, green, blue)
-    val grid = BackgroundGrid.measure(planes, width, height)
+    val grid = BackgroundGrid.measure(planes, width, height, still = !crisp)
     val wbR = (grid.median[1] / max(grid.median[0], 1f)).coerceIn(0.55f, 2.2f)
     val wbB = (grid.median[1] / max(grid.median[2], 1f)).coerceIn(0.55f, 2.2f)
     val wbG = 1f
@@ -231,12 +235,14 @@ fun astroGrade(
         raw
     } else {
         val sky = reuse?.wide ?: FloatArray(size)
-        for (i in 0 until size) sky[i] = min(luma[i], wideCeiling)
+        // Stars are held just above the sky, so their light does not spread into a glow.
+        val ceiling = min(wideCeiling, sampledSky(luma, width, height) + SKY_CEILING * sigmaUsed)
+        for (i in 0 until size) sky[i] = min(luma[i], ceiling)
         // The still can take a wider sky blur. Colour is blurred more than brightness.
         // Noisier stacks, from fewer frames, take the wider sky blur. Stars stay out of that copy.
         val skyFactor = skyBlurFactor(sigmaUsed)
         val skyPasses = if (sigmaUsed >= 1.6f) 3 else WIDE_PASSES
-        blurScaled(sky, width, height, skyFactor, skyPasses, scratch, reuse)
+        blurScaled(sky, width, height, skyFactor, skyPasses, scratch, reuse, glowLimit = GLOW_LIMIT * sigmaUsed, glowSource = raw, glowFloor = 25f * sigmaUsed, support = luma, sigma = sigmaUsed)
         // Colour noise lives in red-green and blue-green. Blur those in empty sky and keep star colour.
         blurSkyColourDifferences(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE, reuse)
         calmSkyChroma3x3(red, green, blue, luma, raw, sky, width, height, sigmaUsed, SKY_EDGE)
@@ -279,6 +285,8 @@ fun astroGrade(
         }
         return pixels
     }
+    // The wide copy still carries slow mottling from the stack. Its contrast around the sky level is reduced.
+    val wideMid = sampledSky(wide, width, height) * inverseSigma
     parallelRows(height) { y0, y1 ->
         for (y in y0 until y1) {
             for (x in 0 until width) {
@@ -289,7 +297,7 @@ fun astroGrade(
                 val skyMix = skyMixFromStar(raw[i], luma[i], wide[i], inverseSigma, skyEdge)
                 // Stars use the unblurred luma so their cores stay crisp; only the sky takes the 3x3 blur.
                 val sharp = raw[i] * inverseSigma + (soft - raw[i] * inverseSigma) * skyMix
-                val wideSignal = wide[i] * inverseSigma
+                val wideSignal = wideMid + (wide[i] * inverseSigma - wideMid) * WIDE_CONTRAST
                 val signal = sharp + (wideSignal - sharp) * skyMix + starBoost * (1f - skyMix) * max(sharp - wideSignal, 0f)
                 val tone = if (signal < 0f) {
                     negativeTone[min((-signal * TONE_STEPS).toInt(), negativeTone.size - 1)]
@@ -439,6 +447,10 @@ fun compressStarWings(
         }
         return
     }
+    // Grain measured between neighbours, so lens falloff across the frame does not inflate it.
+    val grain = grainSigma(luma, width, height)
+    val neighbourRise = max(3f * grain, 0.5f)
+    val stillFloor = min(wingFloor, sky - 4f * sigma)
     parallelRows(height) { y0, y1 ->
         val nearby = FloatArray(8)
         for (y in y0 until y1) {
@@ -449,13 +461,27 @@ fun compressStarWings(
                 val peak = localMax[i]
                 if (peak < starFloor) continue
                 val value = luma[i]
-                if (value <= wingFloor) continue
-                // A nearby faint star is its own peak, so its core stays.
-                if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
+                if (value <= stillFloor) continue
+                // A nearby faint star is its own peak, so its core stays. It has to stand clear of
+                // the grain: sparing every noise bump left a square of speckles around bright stars.
+                if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) {
+                    val around = 0.25f * (luma[i - 1] + luma[i + 1] + luma[i - width] + luma[i + width])
+                    if (value - around >= neighbourRise) continue
+                    // A broader neighbour falls off more slowly, so look two pixels out as well.
+                    if (x >= 2 && y >= 2 && x < width - 2 && y < height - 2) {
+                        val a = luma[i - 2]
+                        val b = luma[i + 2]
+                        val c = luma[i - 2 * width]
+                        val d = luma[i + 2 * width]
+                        val second = max(min(a, b), min(c, d))
+                        if (value - min(second, min(max(a, b), max(c, d))) >= 1.5f * neighbourRise) continue
+                    }
+                }
                 // Pull toward the local sky. The global sky can sit darker than this patch, and
                 // using it left a small dark ring around the star.
                 val kept = if (value < 0.40f * peak) {
                     val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
+                    if (value <= localSky + grain) continue
                     // Compact wing, and the live 0.5 s path: pull only the faint skirt.
                     // A sharp star already falls off here, so its size stays as it is.
                     val compressed = localSky + (value - localSky) * keep
@@ -500,11 +526,13 @@ fun compressStarWings(
                 if (localMax[i] < starFloor) continue
                 val value = luma[i]
                 if (value >= 0.40f * localMax[i]) continue
+                // Measured on the local sky alone. In a vignetted corner that sky is below the
+                // frame median, and lifting toward the median painted a bright square.
                 val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
                 if (value >= localSky) continue
                 // Ordinary sky noise sits a little below the median. Lifting every such pixel
                 // painted a bright disk around the star. Only a clear dark pit is filled.
-                val pit = max(sigma, 1f)
+                val pit = max(max(sigma, 1f), 3f * grain)
                 if (value > localSky - pit) continue
                 val fill = min(localSky, sky + pit)
                 if (value >= fill) continue
@@ -571,7 +599,27 @@ private fun localSkyAround(
         found += 1
     }
     if (found == 0) return sky
-    return max(sky, samples[found / 2])
+    return samples[found / 2]
+}
+
+/** Pixel-to-pixel grain of the sky, from the median difference of samples a few pixels apart. */
+private fun grainSigma(luma: FloatArray, width: Int, height: Int): Float {
+    val stepX = max(1, width / 96)
+    val stepY = max(1, height / 64)
+    val sample = FloatArray(((width + stepX - 1) / stepX) * ((height + stepY - 1) / stepY))
+    var count = 0
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x + 3 < width) {
+            sample[count++] = kotlin.math.abs(luma[y * width + x] - luma[y * width + x + 3])
+            x += stepX
+        }
+        y += stepY
+    }
+    if (count < 8) return 0.25f
+    java.util.Arrays.sort(sample, 0, count)
+    return max(0.1f, 1.0484f * sample[count / 2])
 }
 
 /** Peak pixel near ([x], [y]). Ties keep the nearer peak so a neighbour star does not steal it. */
@@ -819,8 +867,24 @@ private class BackgroundGrid(
     val median: FloatArray,
     val width: Int,
     val height: Int,
+    /** The still grid continues its slope out to the frame edge. */
+    val extend: Boolean = false,
+    /** Distance of the typical sky above the low-percentile background, per channel. */
+    val lift: FloatArray = FloatArray(3),
 ) {
     fun interpolator() = Interpolator()
+
+    private fun weight(position: Float, low: Int, high: Int): Float = when {
+        high == low -> 0f
+        extend -> (position - low).coerceIn(-0.5f, 1.5f)
+        else -> (position - low).coerceIn(0f, 1f)
+    }
+
+    private fun lowCell(position: Float, cells: Int): Int = when {
+        position < 0f -> 0
+        extend && cells > 1 -> position.toInt().coerceIn(0, cells - 2)
+        else -> position.toInt().coerceIn(0, cells - 1)
+    }
 
     inner class Interpolator {
         val columnLow = IntArray(width)
@@ -830,11 +894,11 @@ private class BackgroundGrid(
         init {
             for (x in 0 until width) {
                 val position = (x + 0.5f) / cell - 0.5f
-                val low = position.toInt().coerceIn(0, columns - 1).let { if (position < 0f) 0 else it }
+                val low = lowCell(position, columns)
                 val high = min(low + 1, columns - 1)
                 columnLow[x] = low
                 columnHigh[x] = high
-                columnWeight[x] = if (high == low) 0f else (position - low).coerceIn(0f, 1f)
+                columnWeight[x] = weight(position, low, high)
             }
         }
 
@@ -846,9 +910,9 @@ private class BackgroundGrid(
         fun prepareRow(y: Int) {
             if (y == cachedRow) return
             val position = (y + 0.5f) / cell - 0.5f
-            rowLow = position.toInt().coerceIn(0, rows - 1).let { if (position < 0f) 0 else it }
+            rowLow = lowCell(position, rows)
             rowHigh = min(rowLow + 1, rows - 1)
-            rowWeight = if (rowHigh == rowLow) 0f else (position - rowLow).coerceIn(0f, 1f)
+            rowWeight = weight(position, rowLow, rowHigh)
             cachedRow = y
         }
 
@@ -902,6 +966,9 @@ private class BackgroundGrid(
         wbB: Float,
     ) {
         val interpolator = interpolator()
+        val liftR = lift[0]
+        val liftG = lift[1]
+        val liftB = lift[2]
         for (y in y0 until y1) {
             interpolator.prepareRow(y)
             var x = 0
@@ -925,9 +992,10 @@ private class BackgroundGrid(
                     val bgB = bgB0 + (bgB1 - bgB0) * w
                     val flat = flat0 + (flat1 - flat0) * w
                     val i = y * width + px
-                    val r = (red[i] - bgR) * flat
-                    val g = (green[i] - bgG) * flat
-                    val b = (blue[i] - bgB) * flat
+                    // The gain turns about the sky level, so darker corners do not come out brighter.
+                    val r = (red[i] - bgR - liftR) * flat + liftR
+                    val g = (green[i] - bgG - liftG) * flat + liftG
+                    val b = (blue[i] - bgB - liftB) * flat + liftB
                     red[i] = r
                     green[i] = g
                     blue[i] = b
@@ -939,15 +1007,18 @@ private class BackgroundGrid(
     }
 
     companion object {
-        fun measure(planes: Array<FloatArray>, width: Int, height: Int): BackgroundGrid {
+        fun measure(planes: Array<FloatArray>, width: Int, height: Int, still: Boolean = false): BackgroundGrid {
             val cell = max(8, min(width, height) / 24)
             val columns = (width + cell - 1) / cell
             val rows = (height + cell - 1) / cell
             val values = Array(3) { FloatArray(columns * rows) }
-            val taps = 8
+            // The still samples each cell more densely, which keeps noise out of the background.
+            val taps = if (still) 16 else 8
             val stepX = max(1, cell / taps)
             val stepY = max(1, cell / taps)
             val gather = FloatArray(taps * taps + taps)
+            val lift = FloatArray(3)
+            val lifts = FloatArray(if (still) columns * rows else 0)
             for (channel in 0 until 3) {
                 val plane = planes[channel]
                 for (row in 0 until rows) {
@@ -968,9 +1039,16 @@ private class BackgroundGrid(
                         // Stars sit in the bright tail. The background is the median of the dimmer samples.
                         val kept = (count * 0.70f).toInt().coerceIn(1, count)
                         values[channel][row * columns + column] = gather[kept / 2]
+                        if (still) lifts[row * columns + column] = gather[count / 2] - gather[kept / 2]
                     }
                 }
-                smoothGrid(values[channel], columns, rows)
+                if (still) {
+                    lifts.sort()
+                    lift[channel] = lifts[lifts.size / 2]
+                    smoothGridKeepingSlope(values[channel], columns, rows)
+                } else {
+                    smoothGrid(values[channel], columns, rows)
+                }
             }
             val median = FloatArray(3)
             for (channel in 0 until 3) {
@@ -988,7 +1066,30 @@ private class BackgroundGrid(
                     1f
                 }
             }
-            return BackgroundGrid(cell, columns, rows, values, flat, median, width, height)
+            return BackgroundGrid(cell, columns, rows, values, flat, median, width, height, still, lift)
+        }
+
+        /**
+         * The same 3x3 average, with cells past the border continued along the local slope.
+         * Averaging only the inner neighbours raised the border background and left a dark rim.
+         */
+        private fun smoothGridKeepingSlope(grid: FloatArray, columns: Int, rows: Int) {
+            if (columns < 3 || rows < 3) return smoothGrid(grid, columns, rows)
+            val source = grid.copyOf()
+            fun along(i: Int, n: Int, at: (Int) -> Float): Float = when {
+                i < 0 -> 2f * at(0) - at(1)
+                i >= n -> 2f * at(n - 1) - at(n - 2)
+                else -> at(i)
+            }
+            fun cellAt(row: Int, column: Int): Float =
+                along(row, rows) { r -> along(column, columns) { c -> source[r * columns + c] } }
+            for (row in 0 until rows) {
+                for (column in 0 until columns) {
+                    var sum = 0f
+                    for (dy in -1..1) for (dx in -1..1) sum += cellAt(row + dy, column + dx)
+                    grid[row * columns + column] = sum / 9f
+                }
+            }
         }
 
         private fun smoothGrid(grid: FloatArray, columns: Int, rows: Int) {
@@ -1280,6 +1381,11 @@ private fun blurScaled(
     passes: Int,
     fullScratch: FloatArray,
     workspace: AstroGradeWorkspace?,
+    glowLimit: Float = 0f,
+    glowSource: FloatArray? = null,
+    glowFloor: Float = 0f,
+    support: FloatArray? = null,
+    sigma: Float = 1f,
 ) {
     // A factor of 1 is a full-size box blur. Copying the plane into another 12 MB buffer does not change the result.
     if (factor <= 1) {
@@ -1313,6 +1419,28 @@ private fun blurScaled(
         }
     }
     val scratch = workspace?.blurScratch?.takeIf { it.size >= needed } ?: FloatArray(needed)
+    if (glowSource != null) {
+        var stars = IntArray(256)
+        var n = 0
+        var last = -1
+        for (i in 0 until width * height) {
+            if (glowSource[i] < glowFloor) continue
+            val block = (i / width / factor) * sw + (i % width) / factor
+            if (block == last) continue
+            last = block
+            if (n == stars.size) stars = stars.copyOf(n * 2)
+            stars[n++] = block
+        }
+        java.util.Arrays.sort(stars, 0, n)
+        var m = 0
+        for (k in 0 until n) if (m == 0 || stars[k] != stars[m - 1]) stars[m++] = stars[k]
+        // A frame covered in bright blocks is cloud or daylight, and keeps its plain blur.
+        if (m <= needed / 100) {
+            val reach = max(2, GLOW_REACH / factor)
+            holdCompactGlow(small, scratch, sw, sh, reach, glowLimit, stars.copyOf(m))
+            if (support != null) calmGlowGrain(support, glowSource, width, height, factor, sw, reach, stars.copyOf(m), sigma, glowFloor)
+        }
+    }
     repeat(passes) { boxBlur(small, scratch, sw, sh) }
     val inverse = 1f / factor
     parallelRows(height) { y0, y1 ->
@@ -1330,6 +1458,93 @@ private fun blurScaled(
                 val top = small[y0i * sw + x0i] * (1f - tx) + small[y0i * sw + x1i] * tx
                 val bottom = small[y1i * sw + x0i] * (1f - tx) + small[y1i * sw + x1i] * tx
                 plane[row + x] = top * (1f - ty) + bottom * ty
+            }
+        }
+    }
+}
+
+/**
+ * Holds the blocks around each bright star near the sky outside that area, so the star's faint
+ * light does not blur into a wide glow. [stars] lists blocks that hold a star. The reference is
+ * the median of eight blocks [reach] away, which follows clouds and other broad light.
+ */
+private fun holdCompactGlow(small: FloatArray, scratch: FloatArray, sw: Int, sh: Int, reach: Int, limit: Float, stars: IntArray) {
+    if (sw <= 2 * reach || sh <= 2 * reach || stars.isEmpty()) return
+    System.arraycopy(small, 0, scratch, 0, sw * sh)
+    val diagonal = (reach * 0.7f + 0.5f).toInt()
+    val dx = intArrayOf(-reach, reach, 0, 0, -diagonal, diagonal, -diagonal, diagonal)
+    val dy = intArrayOf(0, 0, -reach, reach, -diagonal, -diagonal, diagonal, diagonal)
+    val ring = FloatArray(8)
+    for (at in stars) {
+        val cx = at % sw
+        val cy = at / sw
+        for (k in 0 until 8) ring[k] = scratch[(cy + dy[k]).coerceIn(0, sh - 1) * sw + (cx + dx[k]).coerceIn(0, sw - 1)]
+        ring.sort()
+        val cap = 0.5f * (ring[3] + ring[4]) + limit
+        for (y in max(0, cy - reach)..min(sh - 1, cy + reach)) {
+            for (x in max(0, cx - reach)..min(sw - 1, cx + reach)) {
+                val ox = x - cx
+                val oy = y - cy
+                if (ox * ox + oy * oy >= reach * reach) continue
+                val i = y * sw + x
+                if (small[i] > cap) small[i] = cap
+            }
+        }
+    }
+}
+
+/**
+ * Takes a bright star's glow out of the 3x3 copy around it. Left in, that glow lifted ordinary
+ * grain into speckles once the glow itself was removed from the sky. The core keeps its support.
+ */
+private fun calmGlowGrain(
+    support: FloatArray, source: FloatArray, width: Int, height: Int, factor: Int, sw: Int, reach: Int,
+    stars: IntArray, sigma: Float, floor: Float,
+) {
+    val radius = reach * factor
+    val sh = (height + factor - 1) / factor
+    val done = BooleanArray(sw * sh)
+    val clear = 2f * sigma
+    val ring = FloatArray(8)
+    val glow = FloatArray(radius)
+    val count = IntArray(radius)
+    val diagonal = (radius * 0.7f).toInt()
+    val dx = intArrayOf(-radius, radius, 0, 0, -diagonal, diagonal, -diagonal, diagonal)
+    val dy = intArrayOf(0, 0, -radius, radius, -diagonal, -diagonal, diagonal, diagonal)
+    for (at in stars) {
+        val bx = at % sw
+        val by = at / sw
+        if (done[at]) continue
+        // One window per star.
+        for (y in max(0, by - 2)..min(sh - 1, by + 2)) for (x in max(0, bx - 2)..min(sw - 1, bx + 2)) done[y * sw + x] = true
+        var cx = bx * factor
+        var cy = by * factor
+        for (y in max(0, by * factor - 2 * factor) until min(height, (by + 3) * factor)) {
+            for (x in max(0, bx * factor - 2 * factor) until min(width, (bx + 3) * factor)) {
+                if (source[y * width + x] > source[cy * width + cx]) { cx = x; cy = y }
+            }
+        }
+        for (k in 0 until 8) ring[k] = support[(cy + dy[k]).coerceIn(0, height - 1) * width + (cx + dx[k]).coerceIn(0, width - 1)]
+        ring.sort()
+        val base = 0.5f * (ring[3] + ring[4])
+        // Glow shared by a whole ring around the star. A separate star covers only part of a ring.
+        java.util.Arrays.fill(glow, 0f)
+        java.util.Arrays.fill(count, 0)
+        for (y in max(0, cy - radius)..min(height - 1, cy + radius)) {
+            for (x in max(0, cx - radius)..min(width - 1, cx + radius)) {
+                val r = kotlin.math.sqrt(((x - cx) * (x - cx) + (y - cy) * (y - cy)).toFloat()).toInt()
+                if (r >= radius) continue
+                glow[r] += min(support[y * width + x] - base, clear)
+                count[r]++
+            }
+        }
+        for (r in 0 until radius) glow[r] = if (count[r] > 0) max(0f, glow[r] / count[r]) else 0f
+        for (y in max(0, cy - radius)..min(height - 1, cy + radius)) {
+            for (x in max(0, cx - radius)..min(width - 1, cx + radius)) {
+                val d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+                if (d2 >= radius * radius || d2 <= 16) continue
+                val i = y * width + x
+                if (source[i] < floor) support[i] -= glow[kotlin.math.sqrt(d2.toFloat()).toInt()]
             }
         }
     }
