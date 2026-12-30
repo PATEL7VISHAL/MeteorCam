@@ -38,6 +38,10 @@ fun fineTuneRgb(pixels: IntArray, width: Int, height: Int, strength: FineTuneStr
         params.starContrast,
         params.starMinLuma,
     )
+    // Soft keeps the faint stars the grade already found. Their centres stay marked, and the
+    // pixels beside them stay out of the sky flatten so a small star is not washed into the sky.
+    val kept = if (strength == FineTuneStrength.SOFT) stars.copyOf() else stars
+    if (strength == FineTuneStrength.SOFT) spreadStarMask(stars, width, height)
     if (params.rejectDots) {
         rejectNoiseDots(pixels, originalLuma, width, height, sky0, noise0, params.dotSigma, params.dotSupport, stars)
     }
@@ -47,10 +51,13 @@ fun fineTuneRgb(pixels: IntArray, width: Int, height: Int, strength: FineTuneStr
     if (params.skyRadius > 0) {
         flattenSky(pixels, width, height, stars, params.skyRadius, params.skyMix)
     }
-    restoreStarCores(pixels, original, stars)
+    restoreStarCores(pixels, original, kept)
     val sky = sampledMedian(lumaOf(pixels, size), 5)
     curveImage(pixels, width, height, sky, params.darken)
-    softenStarEdges(pixels, original, originalLuma, stars, width, height, noise0, params.edgeKeep)
+    // The night curve darkens the sky and also pulls a faint star down with it. Soft puts those
+    // star centres back, then the soft fade is drawn around them.
+    if (strength == FineTuneStrength.SOFT) restoreStarCores(pixels, original, kept)
+    softenStarEdges(pixels, original, originalLuma, kept, width, height, noise0, params.edgeKeep)
 }
 
 /**
@@ -215,7 +222,7 @@ private fun rgbParams(strength: FineTuneStrength): RgbTune = when (strength) {
         structure = listOf(StructurePass(1, 0.76f), StructurePass(3, 0.52f)),
         skyRadius = 5,
         skyMix = 0.62f,
-        starContrast = 14f,
+        starContrast = 8f,
         starMinLuma = 0f,
         rejectDots = false,
         dotSigma = 0f,
@@ -490,6 +497,21 @@ private fun restoreStarCores(
 ) {
     for (i in stars.indices) {
         if (stars[i]) pixels[i] = original[i]
+    }
+}
+
+/** Marks the pixels beside each kept star so the sky flatten leaves a faint star whole. */
+private fun spreadStarMask(stars: BooleanArray, width: Int, height: Int) {
+    val copy = stars.copyOf()
+    for (y in 1 until height - 1) {
+        val row = y * width
+        for (x in 1 until width - 1) {
+            if (!copy[row + x]) continue
+            for (dy in -1..1) {
+                val nrow = (y + dy) * width
+                for (dx in -1..1) stars[nrow + x + dx] = true
+            }
+        }
     }
 }
 

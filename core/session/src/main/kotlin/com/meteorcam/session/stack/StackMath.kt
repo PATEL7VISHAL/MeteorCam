@@ -659,16 +659,24 @@ class RunningStack(
     }
 
     /**
-     * A whole-pixel shift is enough while the turn would move a corner by less than a pixel.
-     * After that every later frame is resampled once into the first orientation. Turning the
-     * mean itself in small steps lost most of that turn, because a step under one pixel snaps
-     * back to the same Bayer sample.
+     * A short shutter stacks hundreds of frames, so a whole-pixel shift is enough while the turn
+     * would move a corner by less than a pixel. A longer shutter stacks only a few frames, and
+     * rounding each shift to a whole pixel leaves a short trail. Those frames are resampled on
+     * the same Bayer colour, including a shift under one pixel. After the turn itself reaches a
+     * pixel at the corner, every later frame is resampled once into the first orientation.
      */
     private fun accumulateAligned(samples: ShortArray, dark: ShortArray?, shiftX: Float, shiftY: Float, angle: Float) {
         val radius = hypot(width / 2f, height / 2f)
+        val turned = abs(angle) * radius >= 1.0f
+        if (!nearestTurn && (turned || abs(shiftX) >= 0.15f || abs(shiftY) >= 0.15f)) {
+            accumulateRotated(samples, dark, shiftX, shiftY, angle)
+            bakedAngle = angle
+            if (turned) rotatedFrames += 1
+            return
+        }
         val shiftXi = kotlin.math.round(shiftX).toInt()
         val shiftYi = kotlin.math.round(shiftY).toInt()
-        if (abs(angle) * radius < 1.0f) {
+        if (!turned) {
             accumulate(samples, dark, shiftXi, shiftYi)
             return
         }

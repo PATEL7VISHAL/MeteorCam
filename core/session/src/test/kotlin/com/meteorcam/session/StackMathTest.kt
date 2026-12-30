@@ -455,6 +455,21 @@ class StackMathTest {
     }
 
     @Test
+    fun aHalfPixelDriftOnALongShutterStaysOnTheStar() {
+        val origin = listOf(16f to 16f, 48f to 18f, 20f to 46f, 50f to 50f, 34f to 32f)
+        val stack = RunningStack(64, 64, applyRotation = false, nearestTurn = false)
+        assertTrue(stack.add(blobField(64, 64, origin), dark = null, align = true).integrated)
+        for (frame in 1..6) {
+            val moved = origin.map { (x, y) -> x + frame * 0.45f to y + frame * 0.20f }
+            assertTrue(stack.add(blobField(64, 64, moved), dark = null, align = true).integrated)
+        }
+        val star = 16 * 64 + 16
+        val trailed = 20 * 64 + 20
+        assertTrue("star ${stack.mean[star]}", stack.mean[star] > 700f)
+        assertTrue("trail ${stack.mean[trailed]} vs star ${stack.mean[star]}", stack.mean[star] > stack.mean[trailed] + 250f)
+    }
+
+    @Test
     fun aTwoPixelStarDriftIsAligned() {
         val first = field(64, 64, listOf(8 to 8, 24 to 8, 8 to 24, 40 to 40, 48 to 16))
         val second = field(64, 64, listOf(10 to 9, 26 to 9, 10 to 25, 42 to 41, 50 to 17))

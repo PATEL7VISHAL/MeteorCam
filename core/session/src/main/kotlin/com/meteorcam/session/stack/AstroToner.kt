@@ -368,6 +368,9 @@ fun astroGrade(
             }
         }
     }
+    // The curve lifts the faint skirt. Pull that skirt back before the glow is added, so the
+    // core stays tight and the glow still sits outside it.
+    steepenStarEdges(pixels, width, height)
     addStarGlow(pixels, raw, luma, width, height, found)
     return pixels
 }
@@ -525,7 +528,7 @@ fun compressStarWings(
                 // Pull toward the local sky. The global sky can sit darker than this patch, and
                 // using it left a small dark ring around the star.
                 val kept = if (value < 0.40f * peak) {
-                    val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
+                    val localSky = localSkyAround(luma, width, height, x, y, sky, nearby, skipStars = false)
                     if (value <= localSky + grain) continue
                     // Compact wing, and the live 0.5 s path: pull only the faint skirt.
                     // A sharp star already falls off here, so its size stays as it is.
@@ -536,7 +539,7 @@ fun compressStarWings(
                     // first wing, and pull that wider skirt. A compact star never enters this path.
                     if (!wideStarSkirt(luma, width, height, x, y, peak, radius)) continue
                     if (distanceToPeak(luma, width, height, x, y, peak, radius) <= 1.5f) continue
-                    val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
+                    val localSky = localSkyAround(luma, width, height, x, y, sky, nearby, skipStars = false)
                     if (value <= localSky) continue
                     val compressed = localSky + (value - localSky) * 0.40f
                     if (compressed < localSky) localSky else compressed
@@ -573,7 +576,7 @@ fun compressStarWings(
                 if (value >= 0.40f * localMax[i]) continue
                 // Measured on the local sky alone. In a vignetted corner that sky is below the
                 // frame median, and lifting toward the median painted a bright square.
-                val localSky = localSkyAround(luma, width, height, x, y, sky, nearby)
+                val localSky = localSkyAround(luma, width, height, x, y, sky, nearby, skipStars = false)
                 if (value >= localSky) continue
                 // Ordinary sky noise sits a little below the median. Lifting every such pixel
                 // painted a bright disk around the star. Only a clear dark pit is filled.
@@ -616,6 +619,9 @@ private val LOCAL_SKY_DY = intArrayOf(0, 0, -12, 12, -12, -12, 12, 12)
 /**
  * Nearby sky. A dark noise pixel is ignored, and a neighbour that is itself a star is left out.
  * A bright star still lifts the pixels a few steps out, so the sky is measured 12 pixels away.
+ * In a cluster those neighbours are other stars. Skipping them left only the darker gaps, and
+ * pulling toward that low sky punched a dark patch. The still keeps every neighbour, so the
+ * median stays on the light between the stars.
  * [samples] holds 8 values and belongs to the calling thread.
  */
 private fun localSkyAround(
@@ -626,6 +632,7 @@ private fun localSkyAround(
     y: Int,
     sky: Float,
     samples: FloatArray,
+    skipStars: Boolean = true,
 ): Float {
     var found = 0
     val starCut = sky + max(4f, sky * 0.20f)
@@ -634,7 +641,7 @@ private fun localSkyAround(
         val sy = y + LOCAL_SKY_DY[k]
         if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue
         val value = luma[sy * width + sx]
-        if (value > starCut) continue
+        if (skipStars && value > starCut) continue
         var at = found
         while (at > 0 && samples[at - 1] > value) {
             samples[at] = samples[at - 1]
@@ -1110,6 +1117,9 @@ private class BackgroundGrid(
                 if (still) {
                     lifts.sort()
                     lift[channel] = lifts[lifts.size / 2]
+                    // A compact cluster lifts its own cells. Holding that bump keeps the light
+                    // between those stars from being subtracted into a dark patch.
+                    holdGridBumps(values[channel], columns, rows)
                     smoothGridKeepingSlope(values[channel], columns, rows)
                 } else {
                     smoothGrid(values[channel], columns, rows)
@@ -1132,6 +1142,36 @@ private class BackgroundGrid(
                 }
             }
             return BackgroundGrid(cell, columns, rows, values, flat, median, width, height, still, lift)
+        }
+
+        /**
+         * A cell that sits well above the cells around it is a star cluster, not the sky.
+         * The sky beside the cluster is the background used there.
+         */
+        private fun holdGridBumps(grid: FloatArray, columns: Int, rows: Int) {
+            if (columns < 5 || rows < 5) return
+            val source = grid.copyOf()
+            val sample = FloatArray(49)
+            for (row in 0 until rows) {
+                for (column in 0 until columns) {
+                    var n = 0
+                    for (dy in -3..3) {
+                        for (dx in -3..3) {
+                            if (dx == 0 && dy == 0) continue
+                            val yy = row + dy
+                            val xx = column + dx
+                            if (yy !in 0 until rows || xx !in 0 until columns) continue
+                            sample[n++] = source[yy * columns + xx]
+                        }
+                    }
+                    if (n < 8) continue
+                    java.util.Arrays.sort(sample, 0, n)
+                    val around = sample[n / 2]
+                    val cap = around + max(0.35f, 0.03f * kotlin.math.abs(around))
+                    val i = row * columns + column
+                    if (grid[i] > cap) grid[i] = cap
+                }
+            }
         }
 
         /**

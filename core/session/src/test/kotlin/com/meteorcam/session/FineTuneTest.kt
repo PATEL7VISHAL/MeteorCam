@@ -95,6 +95,23 @@ class FineTuneTest {
     }
 
     @Test
+    fun softRgbKeepsAFaintSupportedStar() {
+        val width = 48
+        val height = 48
+        val pixels = IntArray(width * height) { rgb(36, 37, 41) }
+        val star = 20 * width + 20
+        pixels[star] = rgb(92, 96, 104)
+        pixels[star - 1] = rgb(64, 68, 74)
+        pixels[star + 1] = rgb(64, 68, 74)
+        pixels[star - width] = rgb(64, 68, 74)
+        pixels[star + width] = rgb(64, 68, 74)
+        val sky = luma(pixels[4 * width + 4])
+        fineTuneRgb(pixels, width, height, FineTuneStrength.SOFT)
+        val after = luma(pixels[star])
+        assertTrue("faint star should stay, after=$after sky=$sky", after > sky + 28f)
+    }
+
+    @Test
     fun softRgbKeepsTheFadeAroundAStar() {
         val width = 400
         val height = 400

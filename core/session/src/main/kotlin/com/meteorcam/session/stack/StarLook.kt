@@ -13,10 +13,13 @@ import kotlin.math.sqrt
 private const val STILL_KNEE = 5f
 private const val STILL_BEND = 6f
 /** Brightness given to a middle-ranked star, and how far above that star white is reached. */
-private const val STILL_MID_TONE = 0.81f
+private const val STILL_MID_TONE = 0.85f
 private const val STILL_MID_MIN = 20f
 private const val STILL_MID_MAX = 100f
 private const val STILL_HEADROOM = 4f
+/** Tone level where the bright-star lift begins, and how strongly that top end rises toward white. */
+private const val BRIGHT_FROM = 0.68f
+private const val BRIGHT_LIFT = 0.50f
 
 private const val GLOW_FLOOR = 15f
 private const val GLOW_PIXELS_PER_STAR = 60_000
@@ -110,8 +113,8 @@ internal fun findStillStars(raw: FloatArray, soft: FloatArray, width: Int, heigh
 
 /**
  * Still curve. Up to the knee it matches [plain]. Above it the rise follows this frame's stars:
- * a middle-ranked star lands below white and only the brightest few reach it. The curve never
- * rises above [plain].
+ * a middle-ranked star lands below white. Stars already brighter than that are then lifted
+ * toward white. The curve never rises above [plain] before that lift.
  */
 internal fun stillTone(plain: FloatArray, steps: Float, stars: StillStars, size: Int): FloatArray {
     val rank = (size / 30_000).coerceIn(8, 400)
@@ -134,7 +137,119 @@ internal fun stillTone(plain: FloatArray, steps: Float, stars: StillStars, size:
         val before = plain[min(index, plain.size - 1)]
         if (x <= STILL_KNEE) before
         else min(before, knee + (1f - knee) * min(1f, ln1p((x - STILL_KNEE) / STILL_BEND) / span).pow(bend))
+    }.also { curve ->
+        // Stars already above the middle are lifted toward white. Fainter stars keep the curve above.
+        for (i in curve.indices) {
+            val tone = curve[i]
+            if (tone <= BRIGHT_FROM) continue
+            val u = ((tone - BRIGHT_FROM) / (1f - BRIGHT_FROM)).coerceIn(0f, 1f)
+            curve[i] = (BRIGHT_FROM + (1f - BRIGHT_FROM) * u.pow(BRIGHT_LIFT)).coerceAtMost(1f)
+        }
     }
+}
+
+/**
+ * Pulls the faint outer light of a graded star back toward the sky beside it. The tone curve
+ * lifts that skirt, so a star that was tight in the stack looks soft. The core stays, a nearby
+ * faint star keeps its own peak, and the light between the stars of a cluster stays with them.
+ */
+internal fun steepenStarEdges(pixels: IntArray, width: Int, height: Int) {
+    if (width < 8 || height < 8 || pixels.size < width * height) return
+    val luma = FloatArray(width * height)
+    for (i in luma.indices) {
+        val p = pixels[i]
+        luma[i] = 0.2126f * ((p shr 16) and 0xFF) + 0.7152f * ((p shr 8) and 0xFF) + 0.0722f * (p and 0xFF)
+    }
+    val sky = sampledStarSky(luma)
+    val copy = pixels.copyOf()
+    val reach = min(12, min(width, height) / 6).coerceAtLeast(4)
+    parallelRows(height) { y0, y1 ->
+        val nearby = FloatArray(8)
+        for (y in max(2, y0) until min(height - 2, y1)) {
+            val row = y * width
+            for (x in 2 until width - 2) {
+                val i = row + x
+                val value = luma[i]
+                // The floor is the sky beside this star. A cluster sits above the frame sky, and
+                // pulling that shared light down to the frame sky punches a dark hole.
+                val floor = localStarFloor(luma, width, height, x, y, sky, nearby, reach)
+                val excess = value - floor
+                if (excess < 2.5f) continue
+                var peak = value
+                for (dy in -2..2) {
+                    val nrow = (y + dy) * width
+                    for (dx in -2..2) {
+                        val n = luma[nrow + x + dx]
+                        if (n > peak) peak = n
+                    }
+                }
+                // A faint star is its own peak. Only the skirt of a clearer star is pulled in.
+                if (peak < sky + 22f) continue
+                if (value >= peak - 0.5f) continue
+                // A local peak is a star centre, even when a brighter neighbour sits two pixels away.
+                if (value >= luma[i - 1] && value >= luma[i + 1] && value >= luma[i - width] && value >= luma[i + width]) continue
+                val rise = peak - floor
+                if (rise < 22f) continue
+                val share = excess / rise
+                if (share >= 0.78f) continue
+                // Closer to the core, more of the light stays. Farther out, the skirt falls faster.
+                val keep = 0.38f + 0.50f * ease((share - 0.18f) / 0.60f)
+                val target = floor + excess * keep
+                if (target >= value - 0.4f) continue
+                val scale = target / value
+                val p = copy[i]
+                pixels[i] = (0xFF shl 24) or
+                    ((((p shr 16) and 0xFF) * scale + 0.5f).toInt().coerceIn(0, 255) shl 16) or
+                    ((((p shr 8) and 0xFF) * scale + 0.5f).toInt().coerceIn(0, 255) shl 8) or
+                    (((p and 0xFF) * scale + 0.5f).toInt().coerceIn(0, 255))
+            }
+        }
+    }
+}
+
+private val SKIRT_DX = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
+private val SKIRT_DY = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
+
+/** Median of the light a short way out from this pixel, never below the frame sky. */
+private fun localStarFloor(
+    luma: FloatArray,
+    width: Int,
+    height: Int,
+    x: Int,
+    y: Int,
+    sky: Float,
+    samples: FloatArray,
+    reach: Int,
+): Float {
+    var n = 0
+    for (k in samples.indices) {
+        val sx = x + SKIRT_DX[k] * reach
+        val sy = y + SKIRT_DY[k] * reach
+        if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue
+        val value = luma[sy * width + sx]
+        var at = n
+        while (at > 0 && samples[at - 1] > value) {
+            samples[at] = samples[at - 1]
+            at -= 1
+        }
+        samples[at] = value
+        n += 1
+    }
+    if (n == 0) return sky
+    return max(sky, samples[n / 2])
+}
+
+private fun sampledStarSky(luma: FloatArray): Float {
+    val step = max(1, luma.size / 2048)
+    val sample = FloatArray(luma.size / step + 1)
+    var n = 0
+    var i = 0
+    while (i < luma.size) {
+        sample[n++] = luma[i]
+        i += step
+    }
+    java.util.Arrays.sort(sample, 0, n)
+    return sample[n / 2]
 }
 
 private val RING_X = floatArrayOf(1f, -1f, 0f, 0f, 0.7071f, -0.7071f, 0.7071f, -0.7071f)
@@ -247,10 +362,10 @@ internal fun addStarGlow(pixels: IntArray, raw: FloatArray, soft: FloatArray, wi
 private fun screen(value: Int, glow: Float): Int = (value + (255 - value) * min(glow, 1f) + 0.5f).toInt().coerceIn(0, 255)
 
 /** Colour on the warm-to-cool axis, where real star colours lie. */
-private const val STAR_WARM = 0.50f
+private const val STAR_WARM = 0.62f
 /** Green and magenta stay faint. */
 private const val STAR_TINT = 0.10f
-private const val STAR_COLOUR_LIMIT = 0.105f
+private const val STAR_COLOUR_LIMIT = 0.125f
 private const val COLOUR_FROM = 6f
 private const val COLOUR_SPAN = 6f
 
