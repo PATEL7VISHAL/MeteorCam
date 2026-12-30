@@ -78,8 +78,8 @@ Build a release APK:
 The APK is named `MeteorCam_v`, then the app version and build type. For example:
 
 ```text
-app/build/outputs/apk/debug/MeteorCam_v0.0.50-beta-debug.apk
-app/build/outputs/apk/release/MeteorCam_v0.0.50-beta-release.apk
+app/build/outputs/apk/debug/MeteorCam_v0.0.74-beta-debug.apk
+app/build/outputs/apk/release/MeteorCam_v0.0.74-beta-release.apk
 ```
 
 The current release build is minified and signed with the debug key for local installation. Configure a proper release keystore before publishing.

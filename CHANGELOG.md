@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.0.50-beta
+## 0.0.74-beta
 
+- The still gives stars a more natural look, with soft edges, a gentle glow on bright stars, and balanced colour. The sky in stills and timelapse is calmer.
+- Square halos around bright stars are removed, and the still sky stays even out to the frame edge.
+- Still stars stay tighter, and cluster light and faint stars are kept.
+- A dark-subtracted stacked RAW keeps noise that sits below zero. Those samples are lifted by a black pedestal in the DNG, so they are not clipped. Leftover sky blotch is calmed.
 - A short-shutter stack places each frame once in the first frame's orientation, so edge stars stay sharp on longer runs. The measured sky turn is steadied across recent frames.
 - The resample for shutters of 1 s and longer, the video colour conversion, and the live star-wing pass run faster with the same result.
 - Fainter streaks found by their shape are kept in their video frame, and the session report lists those frames.
@@ -18,18 +22,7 @@
 - The still preview fills only a clear dark pit beside a star, and it measures the local sky farther out, so a bright wing is not left as a glow. Star colour is taken through the phone daylight matrix and a lighter saturation, and the stacked RAW stays linear for a later edit.
 - The still leaves a compact star at the same size, and pulls only a wider bright skirt, so a bloomed lens glow comes back toward the sky without shrinking a sharp star.
 - The live queue stays at 3 frames on a 12 MP RAW, including 4096×3072, when that still leaves the heap slice free. The earlier extra reservation counted that slice twice.
-- Photos can fine-tune a saved photo, stacked RAW, or timelapse at Soft, Balanced, or Strong. Soft clears cloud-like sky blotches and keeps compact stars sharp. Balanced lifts the sky a little and clears more grain. Strong makes the smoothest sky and drops small noise dots.
-- Timelapse fine-tune uses a lighter per-frame clean, sequential decode, and a pause when the phone is already warm, so a long clip finishes in less time.
-- Fine-tune of a timelapse shows an estimate before export, then elapsed time and a remaining time that updates once a second.
-- A finished stack can be saved as RAW to the gallery raw folder. Save stacked RAW writes only the DNG.
-- Stacked and dark DNG files include the white-balance tag Snapseed needs to open them. A dark-subtracted stack is written with black level 0, because the dark is already removed.
-- Options can keep or drop the stacked RAW after capture. Off keeps only the preview JPEG, and Save stacked RAW stays off for that session.
-- Star lock on a short exposure uses a quieter sky floor and can hold on three agreeing stars, so a faint 0.5 s frame is less likely to trail.
-- A 0.5 s stack resamples the sky turn only when that turn would move a corner star, so most frames stay on the fast shift and fewer frames miss the queue.
-- The still preview uses a spike limit that grows with local brightness, so dark sky stays cleaned and brighter sky is less likely to lose real detail.
-- Detected star areas are left out of that spike cleanup.
-- Empty-sky colour is smoothed from red-minus-green and blue-minus-green, while star colour stays sharp.
-- During capture the master dark is held as 16-bit fixed point. The library file stays float. On a full Pixel 6a RAW this keeps about 24 MB less RAM.
+- Stacked and dark DNG files include the white-balance tag Snapseed needs to open them. A dark-subtracted stack is written with black level 0 when every sample is already at or above zero, because the dark is already removed.
 - A long stack follows the sky turn on every frame after the first pixel of corner motion, so edge stars stay points. A shutter under 1 s uses the nearest same-colour sample so a 0.5 s run keeps up.
 - The still pulls star wings back toward the sky, sharpens star cores, and blurs blotchy sky grain. Optical and video stabilisation stay off. The still stays the full sensor frame.
 - A short timelapse plays at 10 frames a second, holds later frames on the first sky level, and writes BT.709 limited-range video.
