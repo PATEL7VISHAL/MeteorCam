@@ -1212,6 +1212,25 @@ class StackMathTest {
         assertTrue(dngHasTag(bytes, 274))
         assertTrue(dngHasTag(bytes, 50721))
         assertTrue(dngHasTag(bytes, 50728))
+        val signed = ByteArrayOutputStream()
+        com.meteorcam.session.stack.writeBayerDng(
+            output = signed,
+            samples = floatArrayOf(122f, 138f, 118f, 130f),
+            width = 2,
+            height = 2,
+            cfa = "RGGB",
+            blackLevel = 128f,
+            whiteLevel = 1023,
+            cameraModel = "0",
+            description = "MeteorCam stacked RAW",
+            orientation = 6,
+            calibrationIlluminant = 21,
+        )
+        val signedBytes = signed.toByteArray()
+        assertTrue(dngHasTag(signedBytes, 50714))
+        assertEquals(6, dngShort(signedBytes, 274))
+        assertEquals(128, dngShort(signedBytes, 50714))
+        assertEquals(122, dngFirstPixel(signedBytes))
         val coloured = ByteArrayOutputStream()
         com.meteorcam.session.stack.writeBayerDng(
             output = coloured,
@@ -1258,6 +1277,46 @@ class StackMathTest {
             if (id == tag) return true
         }
         return false
+    }
+
+    private fun dngShort(bytes: ByteArray, tag: Int): Int {
+        val ifd = (bytes[4].toInt() and 0xFF) or
+            ((bytes[5].toInt() and 0xFF) shl 8) or
+            ((bytes[6].toInt() and 0xFF) shl 16) or
+            ((bytes[7].toInt() and 0xFF) shl 24)
+        val count = (bytes[ifd].toInt() and 0xFF) or ((bytes[ifd + 1].toInt() and 0xFF) shl 8)
+        for (index in 0 until count) {
+            val offset = ifd + 2 + index * 12
+            val id = (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+            if (id == tag) {
+                return (bytes[offset + 8].toInt() and 0xFF) or ((bytes[offset + 9].toInt() and 0xFF) shl 8)
+            }
+        }
+        return -1
+    }
+
+    private fun dngFirstPixel(bytes: ByteArray): Int {
+        val strip = dngLong(bytes, 273)
+        return (bytes[strip].toInt() and 0xFF) or ((bytes[strip + 1].toInt() and 0xFF) shl 8)
+    }
+
+    private fun dngLong(bytes: ByteArray, tag: Int): Int {
+        val ifd = (bytes[4].toInt() and 0xFF) or
+            ((bytes[5].toInt() and 0xFF) shl 8) or
+            ((bytes[6].toInt() and 0xFF) shl 16) or
+            ((bytes[7].toInt() and 0xFF) shl 24)
+        val count = (bytes[ifd].toInt() and 0xFF) or ((bytes[ifd + 1].toInt() and 0xFF) shl 8)
+        for (index in 0 until count) {
+            val offset = ifd + 2 + index * 12
+            val id = (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+            if (id == tag) {
+                return (bytes[offset + 8].toInt() and 0xFF) or
+                    ((bytes[offset + 9].toInt() and 0xFF) shl 8) or
+                    ((bytes[offset + 10].toInt() and 0xFF) shl 16) or
+                    ((bytes[offset + 11].toInt() and 0xFF) shl 24)
+            }
+        }
+        return -1
     }
 
     @Test

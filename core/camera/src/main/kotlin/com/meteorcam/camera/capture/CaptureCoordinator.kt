@@ -543,6 +543,7 @@ class CaptureCoordinator(private val context: Context) {
                     sessionId,
                     _settings.value.galleryRelativePath,
                     camera,
+                    deviceRotation(context),
                 )
             }
             _galleryNote.value = result.message

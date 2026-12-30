@@ -48,7 +48,7 @@ Keep stacked RAW is on by default. The float mean is written first so the previe
 ## Capture behavior that is easy to misread
 
 - Manual exposure sets AE off and sends both exposure and ISO. Automatic leaves both to AE. Hybrid sends exposure-time priority only when `CONTROL_AE_PRIORITY_MODE` advertises it (API 36). It is not simulated by guessing an ISO.
-- AWB off is listed in the capability report when the camera has it, and it is not offered as a live capture control. The still JPEG is graded on the CPU. A stacked RAW DNG stores ColorMatrix1 from `SENSOR_COLOR_TRANSFORM1` when the phone reports it, and the identity matrix if that key is missing. AsShotNeutral stays 1,1,1 so editors such as Snapseed can open the file.
+- AWB off is listed in the capability report when the camera has it, and it is not offered as a live capture control. The still JPEG is graded on the CPU. A stacked RAW DNG stores ColorMatrix1 from the daylight sensor colour transform when the phone reports it, and the identity matrix if that key is missing. AsShotNeutral stays 1,1,1 so editors such as Snapseed can open the file.
 - The viewfinder uses auto exposure and reports the exposure and ISO the camera actually applied. Set from view, and Automatic at the start of a capture, copy that meter into the manual capture controls. During a run the viewfinder is a target of the still request, so it updates once per frame.
 - With Keep every RAW on, the next still waits for the DNG write. With Keep every RAW off, the RAW samples are copied and queued, and the camera keeps exposing.
 - A frame counts as dropped when capture fails, times out, loses a buffer, or the DNG write fails. A full processing queue leaves that frame out of the stack and the video. That is counted separately from a camera drop.
@@ -104,6 +104,6 @@ Capture copies each RAW frame once, offers that copy to `TimelapsePipeline` with
 
 ## After the session
 
-Photos can save the stacked RAW as a Bayer DNG under `DCIM/MeteorCam/raw`. Save stacked RAW writes only that DNG. A dark-subtracted stack uses black level 0, because the master dark is already removed.
+Photos can save the stacked RAW as a Bayer DNG under `DCIM/MeteorCam/raw`. Save stacked RAW writes only that DNG. A dark-subtracted stack uses black level 0 when every sample is already at or above zero. If noise left some samples below zero, the DNG adds a black pedestal and stores that pedestal as the black level, so those samples are not clipped. The colour matrix is the daylight matrix when the phone reports one.
 
 Fine-tune can clean the photo, the stacked RAW, or the timelapse at Soft, Balanced, or Strong. Soft reduces mid-scale sky blotches, then applies a night-sky curve. Balanced lifts the sky a little and can drop isolated noise dots. Strong flattens the sky further. Star cores are marked on the original picture before those dots are removed. The preview is a small copy, and the last preview stays until the next one is ready. A timelapse preview uses only the first frame. Timelapse export uses a lighter per-frame clean, sequential decode, and a pause if the phone is already warm. Export writes a new gallery file and leaves the original session files in place.

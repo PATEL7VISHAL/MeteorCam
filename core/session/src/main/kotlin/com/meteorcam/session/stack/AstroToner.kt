@@ -157,7 +157,7 @@ private const val TONE_STEPS = 16f
 private const val SPECKLE_KEEP = 0.5f
 private const val SPECKLE_FROM = 1.0f
 private const val SPECKLE_SPAN = 2.0f
-private const val MOTTLE_KEEP = 0.2f
+private const val MOTTLE_KEEP = 0.10f
 private const val MOTTLE_REACH = 4f
 
 // Tone curve sampled at 1/16 sigma steps so the pixel loop does no transcendental math.

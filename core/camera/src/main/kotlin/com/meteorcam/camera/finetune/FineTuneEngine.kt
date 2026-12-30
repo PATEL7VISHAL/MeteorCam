@@ -120,10 +120,11 @@ class FineTuneEngine(
         sessionId: String,
         galleryPath: String,
         camera: CameraCapability?,
+        deviceRotation: Int,
     ): FineTuneExport {
         val gallery = GalleryLocation.sanitize(galleryPath)
         val stack = readStack(sessionId) ?: return FineTuneExport(emptyList(), "This session has no stacked RAW to save.")
-        val dng = writeDng(sessionId, stack.samples, stack.width, stack.height, camera, "MeteorCam stacked RAW $sessionId")
+        val dng = writeDng(sessionId, stack.samples, stack.width, stack.height, camera, deviceRotation, "MeteorCam stacked RAW $sessionId")
             ?: return FineTuneExport(emptyList(), "The stacked RAW could not be written.")
         val savedRaw = GalleryStore(context).publishRaw(gallery, "$sessionId.dng", dng)
         dng.delete()
@@ -172,7 +173,7 @@ class FineTuneEngine(
         onProgress(FineTuneProgress("Tuning the stacked RAW"))
         val stack = readStack(sessionId) ?: return FineTuneExport(emptyList(), "This session has no stacked RAW to tune.")
         fineTuneBayer(stack.samples, stack.width, stack.height, strength)
-        val dng = writeDng(sessionId, stack.samples, stack.width, stack.height, camera, "MeteorCam tuned RAW $sessionId $tag")
+        val dng = writeDng(sessionId, stack.samples, stack.width, stack.height, camera, deviceRotation, "MeteorCam tuned RAW $sessionId $tag")
             ?: return FineTuneExport(emptyList(), "The tuned RAW could not be written.")
         val savedRaw = GalleryStore(context).publishRaw(gallery, "${sessionId}_$tag.dng", dng)
         dng.delete()
@@ -339,23 +340,51 @@ class FineTuneEngine(
         width: Int,
         height: Int,
         camera: CameraCapability?,
+        deviceRotation: Int,
         description: String,
     ): File? {
         val tmp = File(context.cacheDir, "$sessionId-stack.dng")
         val darkSubtracted = store.readStackRecord(store.sessionsDir.resolve(sessionId))?.darkSubtracted == true
+        val daylight = camera?.daylightColorMatrix.orEmpty()
+        val matrix = daylight.ifEmpty { camera?.colorMatrix.orEmpty() }
+        val illuminant = if (daylight.isNotEmpty()) 21 else (camera?.referenceIlluminant1 ?: 21)
+        var min = Float.POSITIVE_INFINITY
+        var max = Float.NEGATIVE_INFINITY
+        for (value in samples) {
+            if (!value.isFinite()) continue
+            if (value < min) min = value
+            if (value > max) max = value
+        }
+        // Dark subtraction can leave a small negative noise floor. Keep those samples
+        // above black so the DNG does not clip them to zero.
+        val pedestal = if (darkSubtracted && min < 0f) kotlin.math.ceil(-min).coerceAtLeast(1f) else 0f
+        val stored = if (pedestal > 0f) FloatArray(samples.size) { index -> samples[index] + pedestal } else samples
+        val black = if (darkSubtracted) pedestal else blackLevelOf(camera?.blackLevelPattern)
+        val cameraWhite = camera?.whiteLevel ?: 65535
+        val neededWhite = if (max.isFinite()) kotlin.math.ceil(max + pedestal).toInt() else cameraWhite
+        val white = maxOf(cameraWhite, neededWhite).coerceIn(1, 65535)
+        val orientation = com.meteorcam.camera.dng.exifOrientation(
+            jpegOrientationDegrees(
+                sensorOrientation = camera?.sensorOrientationDegrees ?: 0,
+                deviceRotation = deviceRotation,
+                facingBack = camera?.lensFacing != "FRONT",
+            ),
+        )
         return try {
             tmp.outputStream().use { output ->
                 writeBayerDng(
                     output = output,
-                    samples = samples,
+                    samples = stored,
                     width = width,
                     height = height,
                     cfa = camera?.colorFilterArrangement,
-                    blackLevel = if (darkSubtracted) 0f else blackLevelOf(camera?.blackLevelPattern),
-                    whiteLevel = camera?.whiteLevel ?: 65535,
+                    blackLevel = black,
+                    whiteLevel = white,
                     cameraModel = "MeteorCam",
                     description = description,
-                    colorMatrix = camera?.colorMatrix.orEmpty(),
+                    orientation = orientation,
+                    colorMatrix = matrix,
+                    calibrationIlluminant = illuminant,
                 )
             }
             if (tmp.isFile && tmp.length() > 0L) tmp else null

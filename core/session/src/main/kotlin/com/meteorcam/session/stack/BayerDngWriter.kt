@@ -21,6 +21,7 @@ fun writeBayerDng(
     description: String,
     orientation: Int = 1,
     colorMatrix: List<Int> = emptyList(),
+    calibrationIlluminant: Int = 21,
 ) {
     require(width > 0 && height > 0 && samples.size >= width * height)
     val white = whiteLevel.coerceIn(1, 65535)
@@ -58,7 +59,7 @@ fun writeBayerDng(
     tags += TiffTag.long(50717, white)
     tags += TiffTag.srationalMatrix(50721, colorMatrix)
     tags += TiffTag.rationals(50728, intArrayOf(1, 1, 1, 1, 1, 1))
-    tags += TiffTag.short(50778, 21)
+    tags += TiffTag.short(50778, calibrationIlluminant.coerceIn(1, 255))
     tags.sortBy { it.id }
 
     val ifdOffset = 8
